@@ -12,6 +12,8 @@ const FILE_PREFIX: &str = "rcalc";
 const FILE_SUFFIX: &str = "log";
 /// Older daily files are deleted, to bound disk use.
 const MAX_LOG_FILES: usize = 7;
+/// Older crash reports are deleted, to bound disk use.
+const MAX_CRASH_REPORTS: usize = 10;
 /// Dependencies (notably the GPU layer) are chatty at `info`; keep only their warnings.
 const DEFAULT_FILTER: &str = "warn,rcalc=info,rcalc_app=info,rcalc_core=info";
 
@@ -113,7 +115,44 @@ pub fn write_crash_report(dir: &Path, timestamp_ms: i64, report: &str) -> io::Re
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{FILE_PREFIX}-crash-{timestamp_ms}.txt"));
     fs::write(&path, report)?;
+    prune_crash_reports(dir);
     Ok(path)
+}
+
+/// Deletes the oldest crash reports beyond [`MAX_CRASH_REPORTS`]. Failures are logged, not
+/// returned: the new report is already saved.
+fn prune_crash_reports(dir: &Path) {
+    let prefix = format!("{FILE_PREFIX}-crash-");
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!("could not list crash reports: {error}");
+            return;
+        }
+    };
+    let mut reports: Vec<(i64, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let stamp = name
+                .to_str()?
+                .strip_prefix(&prefix)?
+                .strip_suffix(".txt")?
+                .parse::<i64>()
+                .ok()?;
+            Some((stamp, entry.path()))
+        })
+        .collect();
+    reports.sort();
+    let excess = reports.len().saturating_sub(MAX_CRASH_REPORTS);
+    for (_, path) in reports.into_iter().take(excess) {
+        if let Err(error) = fs::remove_file(&path) {
+            tracing::warn!(
+                "could not delete old crash report {}: {error}",
+                path.display()
+            );
+        }
+    }
 }
 
 /// Logs panics and saves a crash report in `dir`, then runs the previous hook.
@@ -187,6 +226,22 @@ mod tests {
             &dir.path().join("missing-dir").join("export.txt"),
         );
         assert!(matches!(result, Err(LogError::Io(_))));
+    }
+
+    #[test]
+    fn only_the_newest_crash_reports_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        for stamp in 1..=12 {
+            write_crash_report(dir.path(), stamp, "boom").unwrap();
+        }
+        let mut names: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 10);
+        assert!(!names.contains(&"rcalc-crash-2.txt".to_owned()));
+        assert!(names.contains(&"rcalc-crash-12.txt".to_owned()));
     }
 
     #[test]
