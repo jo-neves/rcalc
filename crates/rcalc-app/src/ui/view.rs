@@ -1,0 +1,916 @@
+//! The calculator window: display, keypad, history panel and toolbar.
+
+use std::path::PathBuf;
+
+use gpui::{
+    App, ClipboardItem, Context, FocusHandle, IntoElement, KeyDownEvent, PromptLevel, Render,
+    SharedString, Subscription, Window, WindowAppearance, div, prelude::*, px, rgb, uniform_list,
+};
+use rcalc_core::{CalcError, Calculator, Operator};
+
+use super::keys::{self, Key};
+use super::theme::{self, Appearance, Palette};
+use crate::logging;
+use crate::store::{Entry, MAX_ENTRIES, Store, ThemePreference};
+
+const EMPTY_HISTORY: &str = "No calculations yet. Results will appear here.";
+const HISTORY_UNAVAILABLE: &str = "History is unavailable. Calculations still work.";
+const HISTORY_ROW_HEIGHT: f32 = 58.0;
+
+#[derive(Clone, Copy)]
+enum KeyStyle {
+    Plain,
+    Operator,
+    Accent,
+}
+
+const KEYPAD: [[(&str, Key, KeyStyle); 4]; 6] = [
+    [
+        ("C", Key::Clear, KeyStyle::Plain),
+        ("AC", Key::AllClear, KeyStyle::Plain),
+        ("⌫", Key::Backspace, KeyStyle::Plain),
+        ("÷", Key::Operator(Operator::Divide), KeyStyle::Operator),
+    ],
+    [
+        ("1/x", Key::Reciprocal, KeyStyle::Plain),
+        ("x²", Key::Square, KeyStyle::Plain),
+        ("√x", Key::SquareRoot, KeyStyle::Plain),
+        ("×", Key::Operator(Operator::Multiply), KeyStyle::Operator),
+    ],
+    [
+        ("7", Key::Digit(7), KeyStyle::Plain),
+        ("8", Key::Digit(8), KeyStyle::Plain),
+        ("9", Key::Digit(9), KeyStyle::Plain),
+        ("−", Key::Operator(Operator::Subtract), KeyStyle::Operator),
+    ],
+    [
+        ("4", Key::Digit(4), KeyStyle::Plain),
+        ("5", Key::Digit(5), KeyStyle::Plain),
+        ("6", Key::Digit(6), KeyStyle::Plain),
+        ("+", Key::Operator(Operator::Add), KeyStyle::Operator),
+    ],
+    [
+        ("1", Key::Digit(1), KeyStyle::Plain),
+        ("2", Key::Digit(2), KeyStyle::Plain),
+        ("3", Key::Digit(3), KeyStyle::Plain),
+        ("%", Key::Percent, KeyStyle::Plain),
+    ],
+    [
+        ("±", Key::Negate, KeyStyle::Plain),
+        ("0", Key::Digit(0), KeyStyle::Plain),
+        (".", Key::Decimal, KeyStyle::Plain),
+        ("=", Key::Equals, KeyStyle::Accent),
+    ],
+];
+
+/// A history entry with its text prepared once, so rendering does not allocate.
+struct HistoryRow {
+    id: u64,
+    expression: SharedString,
+    result: SharedString,
+}
+
+impl From<Entry> for HistoryRow {
+    fn from(entry: Entry) -> Self {
+        Self {
+            id: entry.id,
+            expression: entry.expression.into(),
+            result: entry.result.into(),
+        }
+    }
+}
+
+/// What the view needs from the outside world.
+pub struct Services {
+    /// `None` when the database could not be opened.
+    pub store: Option<Store>,
+    pub log_dir: Option<PathBuf>,
+    pub theme: ThemePreference,
+    pub now_ms: fn() -> i64,
+}
+
+pub struct CalculatorView {
+    calculator: Calculator,
+    display: SharedString,
+    expression: SharedString,
+    error: Option<CalcError>,
+    history: Vec<HistoryRow>,
+    services: Services,
+    system_appearance: Appearance,
+    /// One-line message for the last action; cleared on the next key press.
+    status: Option<SharedString>,
+    focus: FocusHandle,
+    _appearance_subscription: Subscription,
+}
+
+fn appearance_of(window: &Window) -> Appearance {
+    match window.appearance() {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => Appearance::Dark,
+        WindowAppearance::Light | WindowAppearance::VibrantLight => Appearance::Light,
+    }
+}
+
+impl CalculatorView {
+    pub fn new(services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus);
+        let subscription = cx.observe_window_appearance(window, |this, window, cx| {
+            this.system_appearance = appearance_of(window);
+            cx.notify();
+        });
+        let mut view = Self {
+            calculator: Calculator::new(),
+            display: "0".into(),
+            expression: SharedString::default(),
+            error: None,
+            history: Vec::new(),
+            system_appearance: appearance_of(window),
+            status: None,
+            focus,
+            services,
+            _appearance_subscription: subscription,
+        };
+        view.load_history(cx);
+        view
+    }
+
+    fn load_history(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.services.store.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(
+                    async move { store.recent(usize::try_from(MAX_ENTRIES).unwrap_or(usize::MAX)) },
+                )
+                .await;
+            this.update(cx, |this, cx| {
+                match loaded {
+                    Ok(entries) => {
+                        this.history = entries.into_iter().map(HistoryRow::from).collect();
+                    }
+                    Err(error) => {
+                        tracing::error!("could not load history: {error}");
+                        this.status = Some(HISTORY_UNAVAILABLE.into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Applies a key press, saving the calculation if it finished one.
+    pub fn press(&mut self, key: Key, cx: &mut Context<Self>) {
+        self.status = None;
+        if let Some(done) = keys::apply(&mut self.calculator, key) {
+            self.save(done.expression, done.result, cx);
+        }
+        self.sync_display(cx);
+    }
+
+    fn sync_display(&mut self, cx: &mut Context<Self>) {
+        self.display = self.calculator.display().to_owned().into();
+        self.expression = self.calculator.expression().to_owned().into();
+        self.error = self.calculator.error();
+        cx.notify();
+    }
+
+    fn save(&mut self, expression: String, result: String, cx: &mut Context<Self>) {
+        let Some(store) = self.services.store.clone() else {
+            return;
+        };
+        let timestamp = (self.services.now_ms)();
+        cx.spawn(async move |this, cx| {
+            let saved = cx
+                .background_executor()
+                .spawn(async move { store.append(timestamp, &expression, &result) })
+                .await;
+            this.update(cx, |this, cx| {
+                match saved {
+                    Ok(entry) => this.insert_row(entry.into()),
+                    Err(error) => {
+                        tracing::error!("could not save calculation: {error}");
+                        this.status =
+                            Some("We couldn't save that calculation to the history.".into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Inserts `row` keeping newest-first order, so out-of-order saves still sort correctly.
+    fn insert_row(&mut self, row: HistoryRow) {
+        let position = self
+            .history
+            .partition_point(|existing| existing.id > row.id);
+        if self
+            .history
+            .get(position)
+            .is_some_and(|existing| existing.id == row.id)
+        {
+            return;
+        }
+        self.history.insert(position, row);
+        self.history
+            .truncate(usize::try_from(MAX_ENTRIES).unwrap_or(usize::MAX));
+    }
+
+    /// Copies the displayed number to the clipboard.
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            self.calculator.display().to_owned(),
+        ));
+        self.status = Some("Result copied".into());
+        cx.notify();
+    }
+
+    /// Pastes a number from the clipboard into the calculator.
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
+        let text = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        self.status = match self.calculator.paste(&text) {
+            Ok(()) => None,
+            Err(error) => Some(error.to_string().into()),
+        };
+        self.sync_display(cx);
+    }
+
+    fn recall(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.history.get(ix) else {
+            return;
+        };
+        self.status = match self.calculator.recall(&row.result) {
+            Ok(()) => None,
+            Err(error) => {
+                tracing::error!("could not reload history result {:?}: {error}", row.result);
+                Some("We couldn't reload that result.".into())
+            }
+        };
+        self.sync_display(cx);
+    }
+
+    fn cycle_theme(&mut self, cx: &mut Context<Self>) {
+        self.services.theme = theme::next_preference(self.services.theme);
+        cx.notify();
+        let Some(store) = self.services.store.clone() else {
+            return;
+        };
+        let theme = self.services.theme;
+        cx.spawn(async move |this, cx| {
+            let saved = cx
+                .background_executor()
+                .spawn(async move { store.set_theme(theme) })
+                .await;
+            if let Err(error) = saved {
+                tracing::error!("could not save theme: {error}");
+                this.update(cx, |this, cx| {
+                    this.status = Some("We couldn't save your theme choice.".into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Asks for confirmation, then deletes all history.
+    fn confirm_clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.history.len();
+        if count == 0 {
+            return;
+        }
+        let title = if count == 1 {
+            "Delete 1 entry?".to_owned()
+        } else {
+            format!("Delete {count} entries?")
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &title,
+            Some("This can't be undone."),
+            &["Delete history", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await == Ok(0) {
+                this.update(cx, Self::clear_history).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn clear_history(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.services.store.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let cleared = cx
+                .background_executor()
+                .spawn(async move { store.clear_history() })
+                .await;
+            this.update(cx, |this, cx| {
+                match cleared {
+                    Ok(_) => {
+                        this.history.clear();
+                        this.status = Some("History cleared.".into());
+                    }
+                    Err(error) => {
+                        tracing::error!("could not clear history: {error}");
+                        this.status =
+                            Some("We couldn't clear the history. Try again in a moment.".into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_logs(&mut self, cx: &mut Context<Self>) {
+        match &self.services.log_dir {
+            Some(dir) => cx.open_with_system(dir),
+            None => self.status = Some("We couldn't find the logs folder.".into()),
+        }
+        cx.notify();
+    }
+
+    fn export_logs(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.services.log_dir.clone() else {
+            self.status = Some("We couldn't find the logs folder.".into());
+            cx.notify();
+            return;
+        };
+        let chosen = cx.prompt_for_new_path(&dir, Some("rcalc-logs.log"));
+        cx.spawn(async move |this, cx| {
+            let destination = match chosen.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(error)) => {
+                    tracing::error!("could not open the save dialog: {error}");
+                    this.update(cx, |this, cx| {
+                        this.status = Some("We couldn't open the save dialog. Try again.".into());
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            let exported = cx
+                .background_executor()
+                .spawn(async move { logging::export(&dir, &destination) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.status = Some(match exported {
+                    Ok(()) => "Logs exported.".into(),
+                    Err(logging::LogError::NoLogs) => "There are no logs to export yet.".into(),
+                    Err(error) => {
+                        tracing::error!("could not export logs: {error}");
+                        "We couldn't export the logs. Check that you can write to that folder and try again.".into()
+                    }
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.secondary() {
+            match keystroke.key.as_str() {
+                "c" => self.copy(cx),
+                "v" => self.paste(cx),
+                _ => {}
+            }
+            return;
+        }
+        if keystroke.modifiers.alt || keystroke.modifiers.platform {
+            return;
+        }
+        if let Some(key) = keys::from_keyboard(&keystroke.key, keystroke.key_char.as_deref()) {
+            self.press(key, cx);
+        }
+    }
+
+    fn render_key(
+        index: usize,
+        (label, key, style): (&'static str, Key, KeyStyle),
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let (background, text) = match style {
+            KeyStyle::Plain => (palette.key_background, palette.key_text),
+            KeyStyle::Operator => (palette.operator_background, palette.key_text),
+            KeyStyle::Accent => (palette.accent_background, palette.accent_text),
+        };
+        div()
+            .id(("key", index))
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .h(px(52.0))
+            .rounded_md()
+            .bg(rgb(background))
+            .text_color(rgb(text))
+            .text_size(px(20.0))
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.85))
+            .active(|style| style.opacity(0.7))
+            .on_click(cx.listener(move |this, _event, _window, cx| this.press(key, cx)))
+            .child(label)
+    }
+
+    fn render_toolbar_button(
+        id: &'static str,
+        label: impl Into<SharedString>,
+        palette: Palette,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .bg(rgb(palette.key_background))
+            .text_color(rgb(palette.key_text))
+            .text_sm()
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.85))
+            .on_click(on_click)
+            .child(label.into())
+    }
+
+    fn render_history(
+        &mut self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let count = self.history.len();
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .p_2()
+            .child(div().text_color(rgb(palette.display_text)).child("History"))
+            .when(count > 0, |header| {
+                header.child(Self::render_toolbar_button(
+                    "delete-history",
+                    "Delete history",
+                    palette,
+                    cx.listener(|this, _event, window, cx| this.confirm_clear_history(window, cx)),
+                ))
+            });
+        let body = if count == 0 {
+            div()
+                .p_3()
+                .text_sm()
+                .text_color(rgb(palette.secondary_text))
+                .child(EMPTY_HISTORY)
+                .into_any_element()
+        } else {
+            uniform_list(
+                "history",
+                count,
+                cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                    range
+                        .filter_map(|ix| {
+                            let row = this.history.get(ix)?;
+                            Some(
+                                div()
+                                    .id(("history-row", ix))
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                                    .h(px(HISTORY_ROW_HEIGHT))
+                                    .px_3()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(rgb(palette.key_background)))
+                                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                                        this.recall(ix, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(rgb(palette.secondary_text))
+                                            .truncate()
+                                            .child(row.expression.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .text_color(rgb(palette.display_text))
+                                            .truncate()
+                                            .child(row.result.clone()),
+                                    ),
+                            )
+                        })
+                        .collect()
+                }),
+            )
+            .size_full()
+            .into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .w(px(260.0))
+            .h_full()
+            .bg(rgb(palette.panel))
+            .border_l_1()
+            .border_color(rgb(palette.border))
+            .child(header)
+            .child(div().flex_1().min_h_0().child(body))
+    }
+}
+
+impl CalculatorView {
+    fn render_toolbar(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .p_2()
+            .child(Self::render_toolbar_button(
+                "theme",
+                theme::preference_label(self.services.theme),
+                palette,
+                cx.listener(|this, _event, _window, cx| this.cycle_theme(cx)),
+            ))
+            .child(Self::render_toolbar_button(
+                "copy",
+                "Copy result",
+                palette,
+                cx.listener(|this, _event, _window, cx| this.copy(cx)),
+            ))
+            .child(Self::render_toolbar_button(
+                "paste",
+                "Paste number",
+                palette,
+                cx.listener(|this, _event, _window, cx| this.paste(cx)),
+            ))
+            .child(Self::render_toolbar_button(
+                "open-logs",
+                "Open logs",
+                palette,
+                cx.listener(|this, _event, _window, cx| this.open_logs(cx)),
+            ))
+            .child(Self::render_toolbar_button(
+                "export-logs",
+                "Export logs",
+                palette,
+                cx.listener(|this, _event, _window, cx| this.export_logs(cx)),
+            ))
+    }
+
+    fn render_display(&self, palette: Palette) -> impl IntoElement + use<> {
+        let expression_line = match self.error {
+            Some(error) => div()
+                .text_color(rgb(palette.error_text))
+                .child(error.to_string()),
+            None => div()
+                .text_color(rgb(palette.secondary_text))
+                .child(self.expression.clone()),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap_1()
+            .p_3()
+            .rounded_md()
+            .bg(rgb(palette.display_background))
+            .overflow_hidden()
+            .child(div().h(px(20.0)).text_sm().child(expression_line))
+            .child(
+                div()
+                    .text_size(px(34.0))
+                    .text_color(rgb(palette.display_text))
+                    .child(self.display.clone()),
+            )
+    }
+
+    fn render_keypad(palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut keypad = div().flex().flex_col().gap_2();
+        for (row_ix, row) in KEYPAD.into_iter().enumerate() {
+            let mut keys_row = div().flex().gap_2();
+            for (col_ix, spec) in row.into_iter().enumerate() {
+                keys_row = keys_row.child(Self::render_key(row_ix * 4 + col_ix, spec, palette, cx));
+            }
+            keypad = keypad.child(keys_row);
+        }
+        keypad
+    }
+
+    fn render_status_bar(&self, palette: Palette) -> impl IntoElement + use<> {
+        let notice = self.status.clone().or_else(|| {
+            self.services
+                .store
+                .is_none()
+                .then(|| SharedString::from(HISTORY_UNAVAILABLE))
+        });
+        div()
+            .h(px(28.0))
+            .px_3()
+            .flex()
+            .items_center()
+            .text_sm()
+            .text_color(rgb(palette.secondary_text))
+            .children(notice)
+    }
+}
+
+impl Render for CalculatorView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let appearance = theme::resolve(self.services.theme, self.system_appearance);
+        let palette = theme::palette(appearance);
+
+        let toolbar = self.render_toolbar(palette, cx);
+        let display = self.render_display(palette);
+        let keypad = Self::render_keypad(palette, cx);
+        let status_bar = self.render_status_bar(palette);
+        let history = self.render_history(palette, cx);
+
+        div()
+            .id("calculator")
+            .key_context("Calculator")
+            .track_focus(&self.focus)
+            .on_key_down(
+                cx.listener(|this, event: &KeyDownEvent, _window, cx| this.on_key_down(event, cx)),
+            )
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(palette.window))
+            .text_color(rgb(palette.display_text))
+            .child(toolbar)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .gap_3()
+                            .p_3()
+                            .child(display)
+                            .child(keypad),
+                    )
+                    .child(history),
+            )
+            .child(status_bar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, WindowHandle};
+
+    use super::*;
+    use crate::store::Store;
+
+    fn services(store: Option<Store>) -> Services {
+        Services {
+            store,
+            log_dir: None,
+            theme: ThemePreference::System,
+            now_ms: || 42,
+        }
+    }
+
+    fn open_store(dir: &tempfile::TempDir) -> Store {
+        Store::open(&dir.path().join("rcalc.redb")).unwrap()
+    }
+
+    fn open_view(cx: &mut TestAppContext, store: Option<Store>) -> WindowHandle<CalculatorView> {
+        let window = cx.add_window(|window, cx| CalculatorView::new(services(store), window, cx));
+        cx.run_until_parked();
+        window
+    }
+
+    fn press_all(cx: &mut TestAppContext, window: WindowHandle<CalculatorView>, keys: &[Key]) {
+        for key in keys {
+            window
+                .update(cx, |view, _window, cx| view.press(*key, cx))
+                .unwrap();
+        }
+        cx.run_until_parked();
+    }
+
+    fn read<R>(
+        cx: &mut TestAppContext,
+        window: WindowHandle<CalculatorView>,
+        f: impl FnOnce(&CalculatorView) -> R,
+    ) -> R {
+        window.read_with(cx, |view, _| f(view)).unwrap()
+    }
+
+    const TWELVE_TIMES_THREE: [Key; 5] = [
+        Key::Digit(1),
+        Key::Digit(2),
+        Key::Operator(Operator::Multiply),
+        Key::Digit(3),
+        Key::Equals,
+    ];
+
+    #[gpui::test]
+    fn keyboard_input_drives_the_calculator(cx: &mut TestAppContext) {
+        let window = open_view(cx, None);
+        cx.simulate_input(window.into(), "12*3");
+        cx.simulate_keystrokes(window.into(), "enter");
+        assert_eq!(read(cx, window, |view| view.display.to_string()), "36");
+    }
+
+    #[gpui::test]
+    fn finished_calculations_are_saved_and_reloaded(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let window = open_view(cx, Some(store.clone()));
+        press_all(cx, window, &TWELVE_TIMES_THREE);
+        assert_eq!(read(cx, window, |view| view.history.len()), 1);
+
+        // redb locks its file, so the second window shares the open store.
+        let reopened = open_view(cx, Some(store));
+        let rows = read(cx, reopened, |view| {
+            view.history
+                .iter()
+                .map(|row| (row.expression.to_string(), row.result.to_string()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(rows, vec![("12 × 3".to_owned(), "36".to_owned())]);
+    }
+
+    #[gpui::test]
+    fn clicking_a_history_entry_reloads_its_result(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = open_view(cx, Some(open_store(&dir)));
+        press_all(cx, window, &TWELVE_TIMES_THREE);
+        press_all(cx, window, &[Key::AllClear]);
+        assert_eq!(read(cx, window, |view| view.display.to_string()), "0");
+
+        window
+            .update(cx, |view, _window, cx| view.recall(0, cx))
+            .unwrap();
+        assert_eq!(read(cx, window, |view| view.display.to_string()), "36");
+    }
+
+    #[gpui::test]
+    fn deleting_history_asks_first_and_can_be_cancelled(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let window = open_view(cx, Some(store.clone()));
+        press_all(cx, window, &TWELVE_TIMES_THREE);
+
+        window
+            .update(cx, |view, window, cx| {
+                view.confirm_clear_history(window, cx);
+            })
+            .unwrap();
+        assert!(cx.has_pending_prompt());
+        assert_eq!(
+            read(cx, window, |view| view.history.len()),
+            1,
+            "nothing is deleted before the answer"
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+
+        assert_eq!(read(cx, window, |view| view.history.len()), 1);
+        assert_eq!(store.recent(10).unwrap().len(), 1);
+    }
+
+    #[gpui::test]
+    fn confirming_deletes_the_history_everywhere(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let window = open_view(cx, Some(store.clone()));
+        press_all(cx, window, &TWELVE_TIMES_THREE);
+
+        window
+            .update(cx, |view, window, cx| {
+                view.confirm_clear_history(window, cx);
+            })
+            .unwrap();
+        cx.simulate_prompt_answer("Delete history");
+        cx.run_until_parked();
+
+        assert_eq!(read(cx, window, |view| view.history.len()), 0);
+        assert_eq!(store.recent(10).unwrap().len(), 0);
+        assert_eq!(
+            read(cx, window, |view| view.status.clone()),
+            Some("History cleared.".into())
+        );
+    }
+
+    #[gpui::test]
+    fn deleting_an_empty_history_asks_nothing(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = open_view(cx, Some(open_store(&dir)));
+        window
+            .update(cx, |view, window, cx| {
+                view.confirm_clear_history(window, cx);
+            })
+            .unwrap();
+        assert!(!cx.has_pending_prompt());
+    }
+
+    #[gpui::test]
+    fn copy_puts_the_display_on_the_clipboard(cx: &mut TestAppContext) {
+        let window = open_view(cx, None);
+        press_all(cx, window, &TWELVE_TIMES_THREE);
+        window
+            .update(cx, |view, _window, cx| view.copy(cx))
+            .unwrap();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("36".to_owned())
+        );
+    }
+
+    #[gpui::test]
+    fn paste_reads_numbers_from_the_clipboard(cx: &mut TestAppContext) {
+        let window = open_view(cx, None);
+        cx.write_to_clipboard(ClipboardItem::new_string("1,234.5".to_owned()));
+        window
+            .update(cx, |view, _window, cx| view.paste(cx))
+            .unwrap();
+        assert_eq!(read(cx, window, |view| view.display.to_string()), "1234.5");
+    }
+
+    #[gpui::test]
+    fn pasting_text_shows_a_message_and_keeps_the_display(cx: &mut TestAppContext) {
+        let window = open_view(cx, None);
+        press_all(cx, window, &[Key::Digit(7)]);
+        cx.write_to_clipboard(ClipboardItem::new_string("seven".to_owned()));
+        window
+            .update(cx, |view, _window, cx| view.paste(cx))
+            .unwrap();
+        assert_eq!(read(cx, window, |view| view.display.to_string()), "7");
+        assert_eq!(
+            read(cx, window, |view| view.status.clone()),
+            Some("Can't paste that. Copy a plain number, like 1234.5.".into())
+        );
+    }
+
+    #[gpui::test]
+    fn theme_choice_cycles_and_is_saved(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let window = open_view(cx, Some(store.clone()));
+        window
+            .update(cx, |view, _window, cx| view.cycle_theme(cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            read(cx, window, |view| view.services.theme),
+            ThemePreference::Light
+        );
+        assert_eq!(store.theme().unwrap(), ThemePreference::Light);
+    }
+
+    #[gpui::test]
+    fn works_without_a_database(cx: &mut TestAppContext) {
+        let window = open_view(cx, None);
+        press_all(cx, window, &TWELVE_TIMES_THREE);
+        assert_eq!(read(cx, window, |view| view.display.to_string()), "36");
+        assert_eq!(read(cx, window, |view| view.history.len()), 0);
+    }
+
+    #[gpui::test]
+    fn history_stays_newest_first_when_saves_finish_out_of_order(cx: &mut TestAppContext) {
+        let window = open_view(cx, None);
+        window
+            .update(cx, |view, _window, cx| {
+                for id in [1, 3, 2, 3] {
+                    view.insert_row(HistoryRow {
+                        id,
+                        expression: "".into(),
+                        result: "".into(),
+                    });
+                }
+                cx.notify();
+            })
+            .unwrap();
+        assert_eq!(
+            read(cx, window, |view| view
+                .history
+                .iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>()),
+            [3, 2, 1]
+        );
+    }
+}

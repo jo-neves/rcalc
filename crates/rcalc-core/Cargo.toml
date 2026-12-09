@@ -1,0 +1,15 @@
+[package]
+name = "rcalc-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false }
+
+[[bench]]
+name = "calculator"
+harness = false
