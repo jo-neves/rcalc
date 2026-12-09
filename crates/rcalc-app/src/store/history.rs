@@ -3,6 +3,9 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefiniti
 use super::{Store, StoreError};
 
 const HISTORY: TableDefinition<u64, &[u8]> = TableDefinition::new("history");
+/// Holds the next entry id. It outlives `clear_history`, so ids are never reused.
+const HISTORY_META: TableDefinition<&str, u64> = TableDefinition::new("history_meta");
+const NEXT_ID_KEY: &str = "next_id";
 
 /// Oldest entries are dropped past this many, to bound disk and memory use.
 pub const MAX_ENTRIES: u64 = 1000;
@@ -63,10 +66,15 @@ impl Store {
         let id;
         {
             let mut table = write.open_table(HISTORY)?;
-            id = match table.last()? {
+            let mut meta = write.open_table(HISTORY_META)?;
+            // Databases written before the counter existed fall back to the last entry.
+            let stored = meta.get(NEXT_ID_KEY)?.map(|value| value.value());
+            let after_last = match table.last()? {
                 Some((key, _)) => key.value() + 1,
                 None => 0,
             };
+            id = stored.unwrap_or(0).max(after_last);
+            meta.insert(NEXT_ID_KEY, id + 1)?;
             table.insert(id, encode(timestamp_ms, expression, result).as_slice())?;
             while table.len()? > MAX_ENTRIES {
                 if table.pop_first()?.is_none() {
@@ -113,6 +121,13 @@ impl Store {
         let write = self.db.begin_write()?;
         let removed = {
             let table = write.open_table(HISTORY)?;
+            let mut meta = write.open_table(HISTORY_META)?;
+            // Pin the counter first: databases from before it existed derive it from the rows.
+            if let Some((key, _)) = table.last()? {
+                let next = key.value() + 1;
+                let stored = meta.get(NEXT_ID_KEY)?.map(|value| value.value());
+                meta.insert(NEXT_ID_KEY, stored.unwrap_or(0).max(next))?;
+            }
             table.len()?
         };
         write.delete_table(HISTORY)?;
@@ -186,14 +201,23 @@ mod tests {
     }
 
     #[test]
+    fn ids_are_not_reused_after_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let before = store.append(1, "1 + 1", "2").unwrap();
+        store.clear_history().unwrap();
+        let after = store.append(2, "2 + 2", "4").unwrap();
+        assert!(after.id > before.id);
+    }
+
+    #[test]
     fn appending_after_clear_works() {
         let dir = tempfile::tempdir().unwrap();
         let store = open_store(&dir);
         store.append(1, "1 + 1", "2").unwrap();
         store.clear_history().unwrap();
         let entry = store.append(2, "3 + 3", "6").unwrap();
-        assert_eq!(entry.id, 0);
-        assert_eq!(store.recent(10).unwrap().len(), 1);
+        assert_eq!(store.recent(10).unwrap(), vec![entry]);
     }
 
     #[test]
