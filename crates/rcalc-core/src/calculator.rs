@@ -132,10 +132,11 @@ impl Pending {
 /// Simple-mode calculator state machine.
 #[derive(Debug, Clone)]
 pub struct Calculator {
-    display: String,
-    /// True while `display` holds digits the user is typing.
+    /// The number being typed, or the result last shown.
+    entry: String,
+    /// True while `entry` holds digits the user is typing.
     entering: bool,
-    /// Full-precision value of `display` when it is not being typed.
+    /// Full-precision value of `entry` when it is not being typed.
     result_value: f64,
     pending: Pending,
     /// `pending` as it was before the last operator press, so that operator can be replaced.
@@ -144,6 +145,8 @@ pub struct Calculator {
     operand_before_operator: f64,
     /// True right after an operator press, until a new operand is entered.
     awaiting_operand: bool,
+    /// Formula of the last finished calculation, shown as `… =` until the next input.
+    finished: Option<String>,
     /// Expression text up to and including the pending operator.
     expression: String,
     /// Length of `expression` before the pending operator, so it can be replaced.
@@ -163,13 +166,14 @@ impl Calculator {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            display: "0".to_owned(),
+            entry: "0".to_owned(),
             entering: true,
             result_value: 0.0,
             pending: Pending::default(),
             pending_before_operator: Pending::default(),
             operand_before_operator: 0.0,
             awaiting_operand: false,
+            finished: None,
             expression: String::new(),
             expression_before_operator: 0,
             wrapped_operand: None,
@@ -177,16 +181,46 @@ impl Calculator {
         }
     }
 
-    /// Text to show on the display and to copy to the clipboard.
-    #[must_use]
-    pub fn display(&self) -> &str {
-        &self.display
+    /// The live result of the whole formula, so `2+3` shows 5 while the 3 is still being
+    /// typed. A trailing operator is ignored. With no operator pending it is the number
+    /// as typed.
+    ///
+    /// # Errors
+    ///
+    /// The stored error after a failed calculation, or the error the formula would give
+    /// now (e.g. typing `5÷0` on the way to `5÷0.5`). Only the first is shown to the user.
+    pub fn result(&self) -> Result<String, CalcError> {
+        if let Some(error) = self.error {
+            return Err(error);
+        }
+        if self.pending.operators.is_empty() {
+            return Ok(self.entry.clone());
+        }
+        self.live_value().map(format_number)
     }
 
-    /// The expression typed so far, e.g. `12 + 3.5 ×`. Empty when nothing is pending.
+    /// Text for the main display: [`Calculator::result`], or the typed number when the
+    /// formula cannot be evaluated yet, so the preview never flashes an error.
     #[must_use]
-    pub fn expression(&self) -> &str {
-        &self.expression
+    pub fn display(&self) -> String {
+        self.result().unwrap_or_else(|_| self.entry.clone())
+    }
+
+    /// Everything typed so far, including the number being typed, e.g. `12 + 3.5 ×`.
+    /// After `=` it is the finished formula, e.g. `2 + 3 =`. Empty otherwise.
+    #[must_use]
+    pub fn formula(&self) -> String {
+        if self.pending.operators.is_empty() {
+            return self
+                .finished
+                .as_ref()
+                .map_or_else(String::new, |formula| format!("{formula} ="));
+        }
+        let mut formula = self.expression.clone();
+        if !self.awaiting_operand {
+            formula.push_str(&self.operand_text());
+        }
+        formula.trim_end().to_owned()
     }
 
     /// The error to show, if the last action failed. Cleared by `clear` or `all_clear`.
@@ -201,13 +235,13 @@ impl Calculator {
             return;
         }
         self.begin_entry("");
-        if self.display == "0" {
-            self.display.clear();
+        if self.entry == "0" {
+            self.entry.clear();
         }
         if self.digit_count() >= MAX_DIGITS {
             return;
         }
-        self.display.push(char::from(b'0' + digit));
+        self.entry.push(char::from(b'0' + digit));
     }
 
     /// Types a decimal point. Ignored if the number already has one.
@@ -216,8 +250,8 @@ impl Calculator {
             return;
         }
         self.begin_entry("0");
-        if !self.display.contains('.') {
-            self.display.push('.');
+        if !self.entry.contains('.') {
+            self.entry.push('.');
         }
     }
 
@@ -226,9 +260,9 @@ impl Calculator {
         if self.error.is_some() || !self.entering {
             return;
         }
-        self.display.pop();
-        if self.display.is_empty() || self.display == "-" {
-            "0".clone_into(&mut self.display);
+        self.entry.pop();
+        if self.entry.is_empty() || self.entry == "-" {
+            "0".clone_into(&mut self.entry);
         }
     }
 
@@ -238,13 +272,13 @@ impl Calculator {
             return;
         }
         if self.entering {
-            if self.display_value() == 0.0 {
+            if self.entry_value() == 0.0 {
                 return;
             }
-            if self.display.starts_with('-') {
-                self.display.remove(0);
+            if self.entry.starts_with('-') {
+                self.entry.remove(0);
             } else {
-                self.display.insert(0, '-');
+                self.entry.insert(0, '-');
             }
             return;
         }
@@ -340,16 +374,18 @@ impl Calculator {
         expression.push_str(&operand);
         self.pending = Pending::default();
         self.set_result(result);
+        self.finished = Some(expression.clone());
         Some(Calculation {
             expression,
-            result: self.display.clone(),
+            result: self.entry.clone(),
         })
     }
 
     /// Clears the current entry and any error, keeping the pending operation.
     pub fn clear(&mut self) {
         self.error = None;
-        "0".clone_into(&mut self.display);
+        self.finished = None;
+        "0".clone_into(&mut self.entry);
         self.entering = true;
         self.awaiting_operand = false;
         self.wrapped_operand = None;
@@ -371,14 +407,15 @@ impl Calculator {
     pub fn paste(&mut self, text: &str) -> Result<(), PasteError> {
         let number = parse_pasted(text)?;
         self.error = None;
-        self.display = number;
+        self.finished = None;
+        self.entry = number;
         self.entering = true;
         self.awaiting_operand = false;
         self.wrapped_operand = None;
         Ok(())
     }
 
-    /// Loads a result shown by [`Calculator::display`] (e.g. from the history) as the
+    /// Loads a result shown on the display (e.g. from the history) as the
     /// current value. Unlike [`Calculator::paste`] it accepts scientific notation.
     ///
     /// # Errors
@@ -401,24 +438,25 @@ impl Calculator {
         if self.entering {
             return;
         }
-        initial.clone_into(&mut self.display);
+        initial.clone_into(&mut self.entry);
         self.entering = true;
         self.awaiting_operand = false;
+        self.finished = None;
         self.wrapped_operand = None;
     }
 
     fn digit_count(&self) -> usize {
-        self.display.chars().filter(char::is_ascii_digit).count()
+        self.entry.chars().filter(char::is_ascii_digit).count()
     }
 
-    fn display_value(&self) -> f64 {
-        self.display.parse().unwrap_or(0.0)
+    fn entry_value(&self) -> f64 {
+        self.entry.parse().unwrap_or(0.0)
     }
 
     /// Full-precision value of the current number.
     fn current_value(&self) -> f64 {
         if self.entering {
-            self.display_value()
+            self.entry_value()
         } else {
             self.result_value
         }
@@ -428,7 +466,7 @@ impl Calculator {
     fn operand_text(&self) -> String {
         self.wrapped_operand
             .clone()
-            .unwrap_or_else(|| self.display.clone())
+            .unwrap_or_else(|| self.entry.clone())
     }
 
     fn push_operator_text(&mut self, operator: Operator) {
@@ -444,9 +482,21 @@ impl Calculator {
     /// Shows `value` as a result. Any operand it replaces counts as entered.
     fn set_result(&mut self, value: f64) {
         self.result_value = value;
-        self.display = format_number(value);
+        self.entry = format_number(value);
         self.entering = false;
         self.awaiting_operand = false;
+        self.finished = None;
+    }
+
+    /// Value of the formula so far, ignoring a trailing operator.
+    fn live_value(&self) -> Result<f64, CalcError> {
+        if self.awaiting_operand {
+            return self
+                .pending_before_operator
+                .clone()
+                .finish(self.operand_before_operator);
+        }
+        self.pending.clone().finish(self.current_value())
     }
 
     fn apply_unary(&mut self, function: Unary) {
@@ -505,7 +555,7 @@ mod tests {
     fn starts_at_zero() {
         let calc = Calculator::new();
         assert_eq!(calc.display(), "0");
-        assert_eq!(calc.expression(), "");
+        assert_eq!(calc.formula(), "");
         assert_eq!(calc.error(), None);
     }
 
@@ -561,7 +611,7 @@ mod tests {
             binary(&mut calc, "12", Operator::Multiply, "3.5"),
             Some(calculation("12 × 3.5", "42"))
         );
-        assert_eq!(calc.expression(), "");
+        assert_eq!(calc.formula(), "12 × 3.5 =");
     }
 
     /// Types a calculation such as `2+3*4` (`+ - * /`), without pressing `=`.
@@ -623,30 +673,154 @@ mod tests {
     }
 
     #[test]
-    fn display_shows_finished_work_after_each_operator() {
+    fn display_shows_the_live_result_while_typing() {
+        let cases = [
+            ("12", "12"),
+            ("2+3", "5"),
+            ("2+3.", "5"),
+            ("2+34", "36"),
+            ("2+3*4", "14"),
+            ("2*3+4", "10"),
+            ("10-6/2", "7"),
+            // A trailing operator is ignored.
+            ("2+", "2"),
+            ("2+3+", "5"),
+            ("2+3*", "5"),
+            ("2*3+", "6"),
+            ("2+3*4+", "14"),
+        ];
+        for (input, expected) in cases {
+            let mut calc = Calculator::new();
+            type_expression(&mut calc, input);
+            assert_eq!(calc.display(), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn live_result_follows_edits_and_paste() {
         let mut calc = Calculator::new();
-        type_expression(&mut calc, "2+3+");
-        assert_eq!(calc.display(), "5", "same precedence finishes the sum");
+        type_expression(&mut calc, "2+34");
+        assert_eq!(calc.display(), "36");
+        calc.backspace();
+        assert_eq!(calc.display(), "5");
+        calc.paste("1,000").unwrap();
+        assert_eq!(calc.display(), "1002");
+        calc.negate();
+        assert_eq!(calc.display(), "-998");
+        calc.clear();
+        assert_eq!(calc.display(), "2");
+    }
+
+    #[test]
+    fn live_result_includes_functions_and_percent() {
+        let mut calc = Calculator::new();
+        type_expression(&mut calc, "9+16");
+        calc.square_root();
+        assert_eq!(calc.display(), "13");
 
         let mut calc = Calculator::new();
-        type_expression(&mut calc, "2+3*");
-        assert_eq!(
-            calc.display(),
-            "3",
-            "a tighter operator waits for its operand"
-        );
+        type_expression(&mut calc, "200+10");
+        calc.percent();
+        assert_eq!(calc.display(), "220");
+    }
+
+    #[test]
+    fn the_preview_never_shows_an_error() {
+        let mut calc = Calculator::new();
+        type_expression(&mut calc, "5/0");
+        assert_eq!(calc.error(), None);
+        assert_eq!(calc.display(), "0", "falls back to the typed number");
+        type_expression(&mut calc, ".5");
+        assert_eq!(calc.display(), "10", "5 ÷ 0.5 once the typing catches up");
+        assert_eq!(calc.error(), None);
+    }
+
+    #[test]
+    fn result_reports_why_the_preview_fell_back() {
+        let mut calc = Calculator::new();
+        type_expression(&mut calc, "2+3");
+        assert_eq!(calc.result(), Ok("5".to_owned()));
 
         let mut calc = Calculator::new();
-        type_expression(&mut calc, "2*3+");
-        assert_eq!(
-            calc.display(),
-            "6",
-            "a looser operator finishes the product"
-        );
+        type_expression(&mut calc, "5/0");
+        assert_eq!(calc.result(), Err(CalcError::DivideByZero));
+        assert_eq!(calc.error(), None, "the preview is not a stored error");
+        assert_eq!(calc.display(), "0");
+
+        assert_eq!(calc.equals(), None);
+        assert_eq!(calc.result(), Err(CalcError::DivideByZero));
+    }
+
+    #[test]
+    fn formula_includes_the_number_being_typed() {
+        let cases = [
+            ("2+3", "2 + 3"),
+            ("2+3.", "2 + 3."),
+            ("2+3+", "2 + 3 +"),
+            ("2+3*4", "2 + 3 × 4"),
+            ("12+", "12 +"),
+            ("12", ""),
+        ];
+        for (input, expected) in cases {
+            let mut calc = Calculator::new();
+            type_expression(&mut calc, input);
+            assert_eq!(calc.formula(), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn formula_shows_functions_and_follows_replaced_operators() {
+        let mut calc = Calculator::new();
+        type_expression(&mut calc, "9+16");
+        calc.square_root();
+        assert_eq!(calc.formula(), "9 + √(16)");
 
         let mut calc = Calculator::new();
-        type_expression(&mut calc, "2+3*4+");
-        assert_eq!(calc.display(), "14");
+        type_expression(&mut calc, "8+");
+        calc.operator(Operator::Divide);
+        assert_eq!(calc.formula(), "8 ÷");
+    }
+
+    #[test]
+    fn the_finished_formula_stays_until_the_next_input() {
+        let mut calc = Calculator::new();
+        type_expression(&mut calc, "2+3");
+        calc.equals();
+        assert_eq!(calc.formula(), "2 + 3 =");
+        assert_eq!(calc.display(), "5");
+
+        // An operator continues from the result.
+        let mut continued = calc.clone();
+        continued.operator(Operator::Multiply);
+        assert_eq!(continued.formula(), "5 ×");
+
+        // A digit starts a new calculation.
+        let mut fresh = calc.clone();
+        fresh.digit(7);
+        assert_eq!(fresh.formula(), "");
+        assert_eq!(fresh.display(), "7");
+
+        // Clearing, pasting and recalling drop it too.
+        let mut cleared = calc.clone();
+        cleared.clear();
+        assert_eq!(cleared.formula(), "");
+        let mut pasted = calc.clone();
+        pasted.paste("9").unwrap();
+        assert_eq!(pasted.formula(), "");
+        let mut recalled = calc.clone();
+        recalled.recall("4").unwrap();
+        assert_eq!(recalled.formula(), "");
+        calc.all_clear();
+        assert_eq!(calc.formula(), "");
+    }
+
+    #[test]
+    fn a_failed_calculation_leaves_no_formula() {
+        let mut calc = Calculator::new();
+        type_expression(&mut calc, "5/0");
+        assert_eq!(calc.equals(), None);
+        assert_eq!(calc.error(), Some(CalcError::DivideByZero));
+        assert_eq!(calc.formula(), "");
     }
 
     #[test]
@@ -714,7 +888,7 @@ mod tests {
         type_number(&mut calc, "8");
         calc.operator(Operator::Add);
         calc.operator(Operator::Divide);
-        assert_eq!(calc.expression(), "8 ÷ ");
+        assert_eq!(calc.formula(), "8 ÷");
         type_number(&mut calc, "2");
         assert_eq!(calc.equals(), Some(calculation("8 ÷ 2", "4")));
     }
@@ -784,12 +958,14 @@ mod tests {
         binary(&mut calc, "1", Operator::Divide, "0");
         assert_eq!(calc.error(), Some(CalcError::DivideByZero));
         assert_eq!(calc.paste("12"), Ok(()));
-        assert_eq!((calc.display(), calc.error()), ("12", None));
+        assert_eq!(calc.display(), "12");
+        assert_eq!(calc.error(), None);
 
         calc.all_clear();
         binary(&mut calc, "1", Operator::Divide, "0");
         assert_eq!(calc.recall("3.5"), Ok(()));
-        assert_eq!((calc.display(), calc.error()), ("3.5", None));
+        assert_eq!(calc.display(), "3.5");
+        assert_eq!(calc.error(), None);
     }
 
     #[test]
@@ -926,7 +1102,7 @@ mod tests {
         calc.operator(Operator::Add);
         type_number(&mut calc, "99");
         calc.clear();
-        assert_eq!(calc.display(), "0");
+        assert_eq!(calc.display(), "8", "8 + 0 while the entry is cleared");
         type_number(&mut calc, "2");
         assert_eq!(calc.equals(), Some(calculation("8 + 2", "10")));
     }
@@ -938,7 +1114,7 @@ mod tests {
         calc.operator(Operator::Add);
         calc.all_clear();
         assert_eq!(calc.display(), "0");
-        assert_eq!(calc.expression(), "");
+        assert_eq!(calc.formula(), "");
         assert_eq!(calc.equals(), None);
     }
 

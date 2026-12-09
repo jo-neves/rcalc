@@ -19,26 +19,6 @@ pub fn resolve(preference: ThemePreference, system: Appearance) -> Appearance {
     }
 }
 
-/// The next preference when the theme button is pressed.
-#[must_use]
-pub fn next_preference(preference: ThemePreference) -> ThemePreference {
-    match preference {
-        ThemePreference::System => ThemePreference::Light,
-        ThemePreference::Light => ThemePreference::Dark,
-        ThemePreference::Dark => ThemePreference::System,
-    }
-}
-
-/// Label for the theme button.
-#[must_use]
-pub fn preference_label(preference: ThemePreference) -> &'static str {
-    match preference {
-        ThemePreference::System => "Theme: system",
-        ThemePreference::Light => "Theme: light",
-        ThemePreference::Dark => "Theme: dark",
-    }
-}
-
 /// Colours as `0xRRGGBB`.
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
@@ -96,7 +76,7 @@ pub fn palette(appearance: Appearance) -> Palette {
 
 #[cfg(test)]
 mod tests {
-    use super::{Appearance, Palette, next_preference, palette, resolve};
+    use super::{Appearance, Palette, palette, resolve};
     use crate::store::ThemePreference;
 
     #[test]
@@ -116,24 +96,6 @@ mod tests {
         assert_eq!(
             resolve(ThemePreference::System, Appearance::Light),
             Appearance::Light
-        );
-    }
-
-    #[test]
-    fn preference_cycles_through_all_three() {
-        let mut preference = ThemePreference::System;
-        let mut seen = Vec::new();
-        for _ in 0..3 {
-            preference = next_preference(preference);
-            seen.push(preference);
-        }
-        assert_eq!(
-            seen,
-            [
-                ThemePreference::Light,
-                ThemePreference::Dark,
-                ThemePreference::System
-            ]
         );
     }
 

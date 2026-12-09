@@ -1,4 +1,4 @@
-//! The calculator window: display, keypad, history panel and toolbar.
+//! The calculator window: display, keypad, history panel and hamburger menu.
 
 use std::path::PathBuf;
 
@@ -9,6 +9,8 @@ use gpui::{
 use rcalc_core::{CalcError, Calculator, Operator};
 
 use super::keys::{self, Key};
+use super::menu::{self, MENU, MenuItem};
+use super::text::tail;
 use super::theme::{self, Appearance, Palette};
 use crate::store::{Entry, MAX_ENTRIES, Store, ThemePreference};
 use crate::{logging, paths};
@@ -16,6 +18,16 @@ use crate::{logging, paths};
 const EMPTY_HISTORY: &str = "No calculations yet. Results will appear here.";
 const HISTORY_UNAVAILABLE: &str = "History is unavailable. Calculations still work.";
 const HISTORY_ROW_HEIGHT: f32 = 58.0;
+/// Padding around the menu button.
+const MENU_BUTTON_PADDING: f32 = 8.0;
+/// Height of the menu button.
+const MENU_BUTTON_HEIGHT: f32 = 28.0;
+/// Where the dropdown starts: just below the menu button.
+const MENU_TOP: f32 = MENU_BUTTON_HEIGHT + 2.0 * MENU_BUTTON_PADDING;
+/// Space kept free below the dropdown so a short window scrolls it instead of clipping it.
+const MENU_BOTTOM_MARGIN: f32 = 8.0;
+/// The formula line keeps this many characters of the newest input.
+const FORMULA_MAX_CHARS: usize = 48;
 
 #[derive(Clone, Copy)]
 enum KeyStyle {
@@ -92,8 +104,11 @@ pub struct Services {
 pub struct CalculatorView {
     calculator: Calculator,
     display: SharedString,
-    expression: SharedString,
+    formula: SharedString,
     error: Option<CalcError>,
+    menu_open: bool,
+    /// Index of the keyboard-highlighted item, as counted by [`menu::item_at`].
+    menu_selected: usize,
     history: Vec<HistoryRow>,
     services: Services,
     system_appearance: Appearance,
@@ -128,8 +143,10 @@ impl CalculatorView {
         let mut view = Self {
             calculator: Calculator::new(),
             display: "0".into(),
-            expression: SharedString::default(),
+            formula: SharedString::default(),
             error: None,
+            menu_open: false,
+            menu_selected: 0,
             history: Vec::new(),
             system_appearance: appearance_of(window),
             status: None,
@@ -182,9 +199,17 @@ impl CalculatorView {
     }
 
     fn sync_display(&mut self, cx: &mut Context<Self>) {
-        self.display = self.calculator.display().to_owned().into();
-        self.expression = self.calculator.expression().to_owned().into();
+        self.display = self.calculator.display().into();
+        self.formula = tail(&self.calculator.formula(), FORMULA_MAX_CHARS)
+            .into_owned()
+            .into();
         self.error = self.calculator.error();
+        if let (Err(reason), None) = (self.calculator.result(), self.error) {
+            // Expected while typing (e.g. `5÷0` on the way to `5÷0.5`), so not an error.
+            tracing::debug!(
+                "showing the typed number, the formula can't be evaluated yet: {reason}"
+            );
+        }
         cx.notify();
     }
 
@@ -230,12 +255,19 @@ impl CalculatorView {
             .truncate(usize::try_from(MAX_ENTRIES).unwrap_or(usize::MAX));
     }
 
-    /// Copies the displayed number to the clipboard.
+    /// Copies the result to the clipboard. Refuses when the formula has no result yet,
+    /// so a placeholder such as the typed `0` of `5÷0` is never copied.
     pub fn copy(&mut self, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(
-            self.calculator.display().to_owned(),
-        ));
-        self.status = Some("Result copied".into());
+        match self.calculator.result() {
+            Ok(result) => {
+                self.status = Some(format!("Copied {result}").into());
+                cx.write_to_clipboard(ClipboardItem::new_string(result));
+            }
+            Err(reason) => {
+                tracing::debug!("nothing to copy: {reason}");
+                self.status = Some("There's no result to copy yet.".into());
+            }
+        }
         cx.notify();
     }
 
@@ -266,13 +298,58 @@ impl CalculatorView {
         self.sync_display(cx);
     }
 
-    fn cycle_theme(&mut self, cx: &mut Context<Self>) {
-        self.services.theme = theme::next_preference(self.services.theme);
+    /// Opens the menu, or closes it when it is open.
+    fn toggle_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu_open = !self.menu_open;
+        if self.menu_open {
+            self.menu_selected = menu::index_of(MenuItem::Theme(self.services.theme)).unwrap_or(0);
+        }
+        cx.notify();
+    }
+
+    /// Handles a key while the menu is open: arrows move the highlight, Enter or Space
+    /// runs the highlighted item, Escape closes.
+    fn on_menu_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        match key {
+            "down" => self.menu_selected = menu::step(self.menu_selected, true),
+            "up" => self.menu_selected = menu::step(self.menu_selected, false),
+            "home" => self.menu_selected = 0,
+            "end" => self.menu_selected = menu::item_count() - 1,
+            "enter" | "space" => {
+                if let Some(item) = menu::item_at(self.menu_selected) {
+                    self.choose_menu_item(item, cx);
+                    return;
+                }
+            }
+            "escape" => self.menu_open = false,
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// Runs a menu action and closes the menu.
+    fn choose_menu_item(&mut self, item: MenuItem, cx: &mut Context<Self>) {
+        self.menu_open = false;
+        match item {
+            MenuItem::Theme(theme) => self.set_theme(theme, cx),
+            MenuItem::CopyResult => self.copy(cx),
+            MenuItem::PasteNumber => self.paste(cx),
+            MenuItem::OpenLogs => self.open_logs(cx),
+            MenuItem::ExportLogs => self.export_logs(cx),
+        }
+        // Needed even though most actions notify: the log export only notifies after its
+        // dialog closes, and the menu must disappear now.
+        cx.notify();
+    }
+
+    /// Applies a theme and saves it in the background. Choosing the current theme saves
+    /// again, so a failed save can be retried.
+    fn set_theme(&mut self, theme: ThemePreference, cx: &mut Context<Self>) {
+        self.services.theme = theme;
         cx.notify();
         let Some(store) = self.services.store.clone() else {
             return;
         };
-        let theme = self.services.theme;
         cx.spawn(async move |this, cx| {
             let saved = cx
                 .background_executor()
@@ -400,8 +477,15 @@ impl CalculatorView {
             match keystroke.key.as_str() {
                 "c" => self.copy(cx),
                 "v" => self.paste(cx),
+                "m" => self.toggle_menu(cx),
                 _ => {}
             }
+            return;
+        }
+        // While the menu is open it owns the rest of the keyboard, so a stray key can't
+        // change the calculation behind it.
+        if self.menu_open {
+            self.on_menu_key(&keystroke.key, cx);
             return;
         }
         if keystroke.modifiers.alt || keystroke.modifiers.platform {
@@ -449,8 +533,10 @@ impl CalculatorView {
     ) -> impl IntoElement {
         div()
             .id(id)
+            .flex()
+            .items_center()
+            .h(px(MENU_BUTTON_HEIGHT))
             .px_3()
-            .py_1()
             .rounded_md()
             .bg(rgb(palette.key_background))
             .text_color(rgb(palette.key_text))
@@ -545,42 +631,97 @@ impl CalculatorView {
 }
 
 impl CalculatorView {
-    fn render_toolbar(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The button that opens the menu, top left.
+    fn render_menu_button(palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .flex()
-            .flex_wrap()
-            .gap_2()
-            .p_2()
+            .p(px(MENU_BUTTON_PADDING))
             .child(Self::render_toolbar_button(
-                "theme",
-                theme::preference_label(self.services.theme),
+                "menu",
+                "☰",
                 palette,
-                cx.listener(|this, _event, _window, cx| this.cycle_theme(cx)),
+                cx.listener(|this, _event, _window, cx| this.toggle_menu(cx)),
             ))
-            .child(Self::render_toolbar_button(
-                "copy",
-                "Copy result",
-                palette,
-                cx.listener(|this, _event, _window, cx| this.copy(cx)),
-            ))
-            .child(Self::render_toolbar_button(
-                "paste",
-                "Paste number",
-                palette,
-                cx.listener(|this, _event, _window, cx| this.paste(cx)),
-            ))
-            .child(Self::render_toolbar_button(
-                "open-logs",
-                "Open logs",
-                palette,
-                cx.listener(|this, _event, _window, cx| this.open_logs(cx)),
-            ))
-            .child(Self::render_toolbar_button(
-                "export-logs",
-                "Export logs",
-                palette,
-                cx.listener(|this, _event, _window, cx| this.export_logs(cx)),
-            ))
+    }
+
+    /// The dropdown and the backdrop behind it. Both occlude what is underneath, so clicks
+    /// on the keypad don't fall through, and a click on the backdrop closes the menu.
+    fn render_menu(
+        &self,
+        palette: Palette,
+        window_height: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mut panel = div()
+            .id("menu")
+            .occlude()
+            .absolute()
+            .top(px(MENU_TOP))
+            .left(px(8.0))
+            .w(px(220.0))
+            .max_h((window_height - px(MENU_TOP + MENU_BOTTOM_MARGIN)).max(px(0.0)))
+            .overflow_y_scroll()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(palette.border))
+            .bg(rgb(palette.panel))
+            .shadow_lg();
+        let mut index: usize = 0;
+        for (group_ix, group) in MENU.iter().enumerate() {
+            if group_ix > 0 {
+                panel = panel.child(div().h(px(1.0)).my_1().bg(rgb(palette.border)));
+            }
+            if let Some(heading) = group.heading {
+                panel = panel.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_xs()
+                        .text_color(rgb(palette.secondary_text))
+                        .child(heading),
+                );
+            }
+            for &item in group.items {
+                let selected = item == MenuItem::Theme(self.services.theme);
+                let highlighted = index == self.menu_selected;
+                panel = panel.child(
+                    div()
+                        .id(("menu-item", index))
+                        .flex()
+                        .justify_between()
+                        .px_3()
+                        .py_1()
+                        .text_color(rgb(palette.display_text))
+                        .cursor_pointer()
+                        .when(highlighted, |row| row.bg(rgb(palette.key_background)))
+                        .hover(|style| style.bg(rgb(palette.key_background)))
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            this.choose_menu_item(item, cx);
+                        }))
+                        .child(item.label())
+                        .when(selected, |row| row.child("✓")),
+                );
+                index += 1;
+            }
+        }
+        div()
+            .id("menu-layer")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .child(
+                div()
+                    .id("menu-backdrop")
+                    .occlude()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .on_click(cx.listener(|this, _event, _window, cx| this.toggle_menu(cx))),
+            )
+            .child(panel)
     }
 
     fn render_display(&self, palette: Palette) -> impl IntoElement + use<> {
@@ -590,7 +731,7 @@ impl CalculatorView {
                 .child(error.to_string()),
             None => div()
                 .text_color(rgb(palette.secondary_text))
-                .child(self.expression.clone()),
+                .child(self.formula.clone()),
         };
         div()
             .flex()
@@ -641,18 +782,22 @@ impl CalculatorView {
 }
 
 impl Render for CalculatorView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let appearance = theme::resolve(self.services.theme, self.system_appearance);
         let palette = theme::palette(appearance);
 
-        let toolbar = self.render_toolbar(palette, cx);
+        let menu_button = Self::render_menu_button(palette, cx);
         let display = self.render_display(palette);
         let keypad = Self::render_keypad(palette, cx);
         let status_bar = self.render_status_bar(palette);
         let history = self.render_history(palette, cx);
+        let menu = self
+            .menu_open
+            .then(|| self.render_menu(palette, window.viewport_size().height, cx));
 
         div()
             .id("calculator")
+            .relative()
             .key_context("Calculator")
             .track_focus(&self.focus)
             .on_key_down(
@@ -663,7 +808,7 @@ impl Render for CalculatorView {
             .size_full()
             .bg(rgb(palette.window))
             .text_color(rgb(palette.display_text))
-            .child(toolbar)
+            .child(menu_button)
             .child(
                 div()
                     .flex()
@@ -682,6 +827,7 @@ impl Render for CalculatorView {
                     .child(history),
             )
             .child(status_bar)
+            .children(menu)
     }
 }
 
@@ -875,20 +1021,193 @@ mod tests {
         );
     }
 
+    fn choose(cx: &mut TestAppContext, window: WindowHandle<CalculatorView>, item: MenuItem) {
+        window
+            .update(cx, |view, _window, cx| view.choose_menu_item(item, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn toggle_menu(cx: &mut TestAppContext, window: WindowHandle<CalculatorView>) {
+        window
+            .update(cx, |view, _window, cx| view.toggle_menu(cx))
+            .unwrap();
+    }
+
     #[gpui::test]
-    fn theme_choice_cycles_and_is_saved(cx: &mut TestAppContext) {
+    fn choosing_a_theme_saves_it_and_closes_the_menu(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let store = open_store(&dir);
         let window = open_view(cx, Some(store.clone()));
+        toggle_menu(cx, window);
+        assert!(read(cx, window, |view| view.menu_open));
+
+        for theme in [
+            ThemePreference::Dark,
+            ThemePreference::Light,
+            ThemePreference::System,
+        ] {
+            if !read(cx, window, |view| view.menu_open) {
+                toggle_menu(cx, window);
+            }
+            assert!(read(cx, window, |view| view.menu_open));
+            choose(cx, window, MenuItem::Theme(theme));
+            assert_eq!(read(cx, window, |view| view.services.theme), theme);
+            assert_eq!(store.theme().unwrap(), theme);
+            assert!(!read(cx, window, |view| view.menu_open), "{theme:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_menu_button_opens_and_closes_the_menu(cx: &mut TestAppContext) {
+        let window = open_view(cx, None);
+        assert!(!read(cx, window, |view| view.menu_open));
+        toggle_menu(cx, window);
+        assert!(read(cx, window, |view| view.menu_open));
+        toggle_menu(cx, window);
+        assert!(!read(cx, window, |view| view.menu_open));
+    }
+
+    #[gpui::test]
+    fn escape_closes_the_menu_and_other_keys_are_ignored_while_it_is_open(cx: &mut TestAppContext) {
+        let window = open_view(cx, None);
+        toggle_menu(cx, window);
+
+        cx.simulate_input(window.into(), "7");
+        assert_eq!(read(cx, window, |view| view.display.to_string()), "0");
+        assert!(read(cx, window, |view| view.menu_open));
+
+        cx.simulate_keystrokes(window.into(), "escape");
+        assert!(!read(cx, window, |view| view.menu_open));
+
+        cx.simulate_input(window.into(), "7");
+        assert_eq!(read(cx, window, |view| view.display.to_string()), "7");
+    }
+
+    #[gpui::test]
+    fn copy_refuses_while_the_formula_has_no_result(cx: &mut TestAppContext) {
+        let window = open_view(cx, None);
+        cx.write_to_clipboard(ClipboardItem::new_string("keep".to_owned()));
+        press_all(
+            cx,
+            window,
+            &[
+                Key::Digit(5),
+                Key::Operator(Operator::Divide),
+                Key::Digit(0),
+            ],
+        );
         window
-            .update(cx, |view, _window, cx| view.cycle_theme(cx))
+            .update(cx, |view, _window, cx| view.copy(cx))
             .unwrap();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("keep".to_owned()),
+            "the placeholder 0 is not copied"
+        );
+        assert_eq!(
+            read(cx, window, |view| view.status.clone()),
+            Some("There's no result to copy yet.".into())
+        );
+    }
+
+    #[gpui::test]
+    fn arrows_and_enter_drive_the_menu(cx: &mut TestAppContext) {
+        let window = open_view(cx, None);
+        toggle_menu(cx, window);
+        assert_eq!(read(cx, window, |view| view.menu_selected), 0, "System");
+
+        cx.simulate_keystrokes(window.into(), "down down");
+        assert_eq!(read(cx, window, |view| view.menu_selected), 2);
+        cx.simulate_keystrokes(window.into(), "up up up");
+        assert_eq!(read(cx, window, |view| view.menu_selected), 6, "wraps");
+        cx.simulate_keystrokes(window.into(), "home down");
+        assert_eq!(read(cx, window, |view| view.menu_selected), 1);
+
+        cx.simulate_keystrokes(window.into(), "enter");
         cx.run_until_parked();
         assert_eq!(
             read(cx, window, |view| view.services.theme),
             ThemePreference::Light
         );
-        assert_eq!(store.theme().unwrap(), ThemePreference::Light);
+        assert!(!read(cx, window, |view| view.menu_open));
+
+        toggle_menu(cx, window);
+        assert_eq!(
+            read(cx, window, |view| view.menu_selected),
+            1,
+            "opens on the current theme"
+        );
+    }
+
+    #[gpui::test]
+    fn copy_and_paste_work_from_the_menu(cx: &mut TestAppContext) {
+        let window = open_view(cx, None);
+        press_all(
+            cx,
+            window,
+            &[Key::Digit(2), Key::Operator(Operator::Add), Key::Digit(3)],
+        );
+        choose(cx, window, MenuItem::CopyResult);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("5".to_owned()),
+            "copies the live result"
+        );
+
+        cx.write_to_clipboard(ClipboardItem::new_string("10".to_owned()));
+        choose(cx, window, MenuItem::PasteNumber);
+        assert_eq!(read(cx, window, |view| view.display.to_string()), "12");
+    }
+
+    #[gpui::test]
+    fn the_display_shows_the_live_result_and_the_formula_shows_everything_typed(
+        cx: &mut TestAppContext,
+    ) {
+        let window = open_view(cx, None);
+        press_all(
+            cx,
+            window,
+            &[Key::Digit(2), Key::Operator(Operator::Add), Key::Digit(3)],
+        );
+        assert_eq!(read(cx, window, |view| view.display.to_string()), "5");
+        assert_eq!(read(cx, window, |view| view.formula.to_string()), "2 + 3");
+
+        press_all(
+            cx,
+            window,
+            &[Key::Operator(Operator::Multiply), Key::Digit(4)],
+        );
+        assert_eq!(read(cx, window, |view| view.display.to_string()), "14");
+        assert_eq!(
+            read(cx, window, |view| view.formula.to_string()),
+            "2 + 3 × 4"
+        );
+
+        press_all(cx, window, &[Key::Equals]);
+        assert_eq!(read(cx, window, |view| view.display.to_string()), "14");
+        assert_eq!(
+            read(cx, window, |view| view.formula.to_string()),
+            "2 + 3 × 4 ="
+        );
+    }
+
+    #[gpui::test]
+    fn a_long_formula_keeps_its_newest_characters(cx: &mut TestAppContext) {
+        let window = open_view(cx, None);
+        let mut keys = vec![Key::Digit(1)];
+        for _ in 0..30 {
+            keys.push(Key::Operator(Operator::Add));
+            keys.push(Key::Digit(1));
+        }
+        press_all(cx, window, &keys);
+        let formula = read(cx, window, |view| view.formula.to_string());
+        assert_eq!(formula.chars().count(), FORMULA_MAX_CHARS);
+        assert!(
+            formula.starts_with('…') && formula.ends_with("+ 1"),
+            "{formula}"
+        );
+        assert_eq!(read(cx, window, |view| view.display.to_string()), "31");
     }
 
     #[gpui::test]
