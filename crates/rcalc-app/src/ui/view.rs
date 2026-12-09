@@ -148,7 +148,11 @@ impl CalculatorView {
             this.update(cx, |this, cx| {
                 match loaded {
                     Ok(entries) => {
-                        this.history = entries.into_iter().map(HistoryRow::from).collect();
+                        // Calculations saved while loading are already in `history`; merging
+                        // keeps them instead of overwriting the list.
+                        for entry in entries {
+                            this.insert_row(entry.into());
+                        }
                     }
                     Err(error) => {
                         tracing::error!("could not load history: {error}");
@@ -912,5 +916,28 @@ mod tests {
                 .collect::<Vec<_>>()),
             [3, 2, 1]
         );
+    }
+
+    #[gpui::test]
+    fn loading_history_keeps_rows_saved_in_the_meantime(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        store.append(1, "1 + 1", "2").unwrap();
+        let window = open_view(cx, Some(store));
+        window
+            .update(cx, |view, _window, cx| {
+                view.insert_row(HistoryRow {
+                    id: 50,
+                    expression: "".into(),
+                    result: "newer".into(),
+                });
+                view.load_history(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let ids = read(cx, window, |view| {
+            view.history.iter().map(|row| row.id).collect::<Vec<_>>()
+        });
+        assert_eq!(ids, [50, 0]);
     }
 }
