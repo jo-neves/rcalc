@@ -365,11 +365,12 @@ impl Calculator {
     /// # Errors
     /// Returns [`PasteError`] if `text` is not a number of at most 15 digits.
     /// The calculator is left unchanged.
+    ///
+    /// A valid paste also dismisses a shown error: the calculator was already reset
+    /// when the error happened, so the pasted number starts a fresh entry.
     pub fn paste(&mut self, text: &str) -> Result<(), PasteError> {
         let number = parse_pasted(text)?;
-        if self.error.is_some() {
-            return Ok(());
-        }
+        self.error = None;
         self.display = number;
         self.entering = true;
         self.awaiting_operand = false;
@@ -382,16 +383,14 @@ impl Calculator {
     ///
     /// # Errors
     /// Returns [`CalcError::InvalidInput`] if `text` is not a finite number.
-    /// The calculator is left unchanged.
+    /// The calculator is left unchanged. A valid recall also dismisses a shown error.
     pub fn recall(&mut self, text: &str) -> Result<(), CalcError> {
         let value = text
             .trim()
             .parse::<f64>()
             .map_err(|_| CalcError::InvalidInput)?;
         let value = ensure_finite(value)?;
-        if self.error.is_some() {
-            return Ok(());
-        }
+        self.error = None;
         self.set_result(value);
         self.wrapped_operand = None;
         Ok(())
@@ -777,6 +776,20 @@ mod tests {
         assert_eq!(calc.error(), None);
         type_number(&mut calc, "7");
         assert_eq!(calc.display(), "7");
+    }
+
+    #[test]
+    fn paste_and_recall_dismiss_an_error() {
+        let mut calc = Calculator::new();
+        binary(&mut calc, "1", Operator::Divide, "0");
+        assert_eq!(calc.error(), Some(CalcError::DivideByZero));
+        assert_eq!(calc.paste("12"), Ok(()));
+        assert_eq!((calc.display(), calc.error()), ("12", None));
+
+        calc.all_clear();
+        binary(&mut calc, "1", Operator::Divide, "0");
+        assert_eq!(calc.recall("3.5"), Ok(()));
+        assert_eq!((calc.display(), calc.error()), ("3.5", None));
     }
 
     #[test]
