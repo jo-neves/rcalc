@@ -54,6 +54,18 @@ pub fn init(dir: &Path) -> Result<LogGuard, LogError> {
     Ok(LogGuard(guard))
 }
 
+/// True for names the rolling appender writes: `rcalc.<date>.log`. Anything else, such as a
+/// log export saved next to them, is not a log file.
+fn is_log_file_name(name: &str) -> bool {
+    name.strip_prefix(FILE_PREFIX)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .and_then(|rest| rest.strip_suffix(FILE_SUFFIX))
+        .and_then(|rest| rest.strip_suffix('.'))
+        .is_some_and(|date| {
+            !date.is_empty() && date.chars().all(|c| c.is_ascii_digit() || c == '-')
+        })
+}
+
 /// Log files in `dir`, oldest first (names embed the date).
 fn log_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files: Vec<PathBuf> = fs::read_dir(dir)?
@@ -64,7 +76,7 @@ fn log_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or_default();
-            name.starts_with(FILE_PREFIX) && name.ends_with(FILE_SUFFIX)
+            is_log_file_name(name)
         })
         .collect();
     files.sort();
@@ -86,7 +98,7 @@ pub fn export(dir: &Path, destination: &Path) -> Result<(), LogError> {
         return Err(LogError::NoLogs);
     }
     let mut out = BufWriter::new(File::create(destination)?);
-    for path in files {
+    for path in files.into_iter().filter(|path| path != destination) {
         io::copy(&mut File::open(path)?, &mut out)?;
     }
     io::Write::flush(&mut out)?;
@@ -136,6 +148,20 @@ mod tests {
         export(dir.path(), &destination).unwrap();
 
         assert_eq!(fs::read_to_string(destination).unwrap(), "older\nnewer\n");
+    }
+
+    #[test]
+    fn export_ignores_earlier_exports_and_does_not_read_its_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("rcalc.2026-12-09.log"), "line\n").unwrap();
+        fs::write(dir.path().join("rcalc-logs.log"), "old export\n").unwrap();
+
+        export(dir.path(), &dir.path().join("rcalc-logs.log")).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.path().join("rcalc-logs.log")).unwrap(),
+            "line\n"
+        );
     }
 
     #[test]

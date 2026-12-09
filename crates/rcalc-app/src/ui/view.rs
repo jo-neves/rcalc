@@ -10,8 +10,8 @@ use rcalc_core::{CalcError, Calculator, Operator};
 
 use super::keys::{self, Key};
 use super::theme::{self, Appearance, Palette};
-use crate::logging;
 use crate::store::{Entry, MAX_ENTRIES, Store, ThemePreference};
+use crate::{logging, paths};
 
 const EMPTY_HISTORY: &str = "No calculations yet. Results will appear here.";
 const HISTORY_UNAVAILABLE: &str = "History is unavailable. Calculations still work.";
@@ -353,7 +353,8 @@ impl CalculatorView {
             cx.notify();
             return;
         };
-        let chosen = cx.prompt_for_new_path(&dir, Some("rcalc-logs.log"));
+        let start = paths::export_dir().unwrap_or_else(|| dir.clone());
+        let chosen = cx.prompt_for_new_path(&start, Some("rcalc-logs.log"));
         cx.spawn(async move |this, cx| {
             let destination = match chosen.await {
                 Ok(Ok(Some(path))) => path,

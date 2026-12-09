@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use directories::ProjectDirs;
+use directories::{ProjectDirs, UserDirs};
 
 fn project_dirs() -> Option<ProjectDirs> {
     ProjectDirs::from("", "", "rcalc")
@@ -23,9 +23,21 @@ pub fn log_dir() -> Option<PathBuf> {
     Some(base.join("logs"))
 }
 
+/// Where the export dialog opens: the user's documents folder, else their home. Never the
+/// log folder, where log rotation could delete the exported file.
+#[must_use]
+pub fn export_dir() -> Option<PathBuf> {
+    let dirs = UserDirs::new()?;
+    Some(
+        dirs.document_dir()
+            .unwrap_or_else(|| dirs.home_dir())
+            .to_path_buf(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{database_path, log_dir};
+    use super::{database_path, export_dir, log_dir};
 
     #[test]
     fn database_path_is_inside_an_rcalc_directory() {
@@ -45,5 +57,12 @@ mod tests {
         let path = log_dir().unwrap();
         assert_eq!(path.file_name().unwrap(), "logs");
         assert!(path.to_string_lossy().to_lowercase().contains("rcalc"));
+    }
+
+    #[test]
+    fn export_dir_is_not_the_log_dir() {
+        if let Some(dir) = export_dir() {
+            assert_ne!(Some(dir), log_dir());
+        }
     }
 }
