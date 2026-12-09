@@ -1,6 +1,6 @@
 //! Calculator keys and their mapping from keyboard input. Free of GPUI types.
 
-use rcalc_core::{Calculation, Calculator, Operator};
+use crate::calc::{Calculation, Calculator, Operator};
 
 /// Everything the keypad and keyboard can do to the calculator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +69,7 @@ pub fn from_keyboard(key: &str, typed: Option<&str>) -> Option<Key> {
 
 #[cfg(test)]
 mod tests {
-    use rcalc_core::{Calculator, Operator};
+    use crate::calc::{Calculator, Operator};
 
     use super::{Key, apply, from_keyboard};
 

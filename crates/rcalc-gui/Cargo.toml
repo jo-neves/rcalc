@@ -1,0 +1,40 @@
+[package]
+name = "rcalc-gui"
+description = "Desktop calculator with history and themes, built on GPUI. Installs the `rcalc` binary."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "rcalc"
+path = "src/main.rs"
+
+[dependencies]
+redb = "5"
+thiserror = "2"
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+directories = "6"
+gpui = "=0.2.2"
+# gpui -> zed-async-tar -> xattr 0.2.3 needs libc::ENOATTR, removed in libc 0.2.191. Pinning
+# here (unlike a [patch], which crates.io ignores) also protects `cargo install`. Remove once
+# gpui depends on xattr >= 1.
+libc = "=0.2.189"
+
+[dev-dependencies]
+gpui = { version = "=0.2.2", features = ["test-support"] }
+tempfile = "3"
+criterion = { version = "0.8", default-features = false }
+
+[[bench]]
+name = "calculator"
+harness = false
+
+[lints]
+workspace = true

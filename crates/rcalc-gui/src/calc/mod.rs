@@ -1,4 +1,4 @@
-//! Calculator logic for rcalc: no UI or storage dependencies.
+//! Calculator logic: no UI or storage dependencies.
 
 mod calculator;
 mod error;

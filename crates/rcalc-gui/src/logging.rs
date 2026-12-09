@@ -15,7 +15,7 @@ const MAX_LOG_FILES: usize = 7;
 /// Older crash reports are deleted, to bound disk use.
 const MAX_CRASH_REPORTS: usize = 10;
 /// Dependencies (notably the GPU layer) are chatty at `info`; keep only their warnings.
-const DEFAULT_FILTER: &str = "warn,rcalc=info,rcalc_app=info,rcalc_core=info";
+const DEFAULT_FILTER: &str = "warn,rcalc=info,rcalc_gui=info";
 
 /// Why a logging operation failed.
 #[derive(Debug, thiserror::Error)]

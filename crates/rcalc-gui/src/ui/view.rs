@@ -2,11 +2,11 @@
 
 use std::path::PathBuf;
 
+use crate::calc::{CalcError, Calculator, Operator};
 use gpui::{
     App, ClipboardItem, Context, FocusHandle, IntoElement, KeyDownEvent, PromptLevel, Render,
     SharedString, Subscription, Window, WindowAppearance, div, prelude::*, px, rgb, uniform_list,
 };
-use rcalc_core::{CalcError, Calculator, Operator};
 
 use super::keys::{self, Key};
 use super::menu::{self, MENU, MenuItem};

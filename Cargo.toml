@@ -1,16 +1,16 @@
 [workspace]
 resolver = "2"
-members = ["crates/rcalc-core", "crates/rcalc-app"]
-
-# gpui -> zed-async-tar -> xattr 0.2.3 fails to build against current libc (no ENOATTR on
-# Linux). Remove this patch once gpui depends on xattr >= 1.
-[patch.crates-io]
-xattr = { path = "vendor/xattr" }
+members = ["crates/rcalc-gui"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+rust-version = "1.85"
+repository = "https://github.com/jo-neves/rcalc"
+readme = "README.md"
+keywords = ["calculator", "gui", "gpui"]
+categories = ["mathematics", "gui"]
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }

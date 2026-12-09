@@ -1,6 +1,6 @@
-use crate::error::{CalcError, PasteError};
-use crate::format::format_number;
-use crate::paste::{MAX_DIGITS, parse_pasted};
+use crate::calc::error::{CalcError, PasteError};
+use crate::calc::format::format_number;
+use crate::calc::paste::{MAX_DIGITS, parse_pasted};
 
 /// A binary operator. `×` and `÷` bind tighter than `+` and `−`; equal precedence
 /// evaluates left to right.
@@ -522,7 +522,7 @@ impl Calculator {
 #[cfg(test)]
 mod tests {
     use super::{Calculation, Calculator, Operator};
-    use crate::error::{CalcError, PasteError};
+    use crate::calc::error::{CalcError, PasteError};
 
     type UnaryKey = fn(&mut Calculator);
 

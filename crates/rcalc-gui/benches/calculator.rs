@@ -3,7 +3,7 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use rcalc_core::{Calculator, Operator};
+use rcalc_gui::calc::{Calculator, Operator};
 
 fn press_expression(calculator: &mut Calculator) {
     // 12.5 × 3 + 4 ÷ 2 =

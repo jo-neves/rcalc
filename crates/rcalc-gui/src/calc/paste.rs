@@ -1,4 +1,4 @@
-use crate::error::PasteError;
+use crate::calc::error::PasteError;
 
 /// Maximum digits accepted, matching what the keypad allows.
 pub(crate) const MAX_DIGITS: usize = 15;
@@ -117,7 +117,7 @@ fn strip_grouping(int_part: &str, sep: char) -> Result<String, PasteError> {
 #[cfg(test)]
 mod tests {
     use super::parse_pasted;
-    use crate::error::PasteError;
+    use crate::calc::error::PasteError;
 
     #[test]
     fn accepts_supported_formats() {

@@ -7,9 +7,9 @@ use std::time::Instant;
 use gpui::{
     App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
 };
-use rcalc_app::store::{Store, ThemePreference};
-use rcalc_app::ui::{CalculatorView, Services};
-use rcalc_app::{clock, logging, paths};
+use rcalc_gui::store::{Store, ThemePreference};
+use rcalc_gui::ui::{CalculatorView, Services};
+use rcalc_gui::{clock, logging, paths};
 
 /// Opens the store, creating its folder first. Failures are logged; the app runs without history.
 fn open_store(path: &Path) -> Option<Store> {
