@@ -22,11 +22,11 @@ pub(crate) fn parse_pasted(text: &str) -> Result<String, PasteError> {
     }
 
     let (integer, fraction) = split_decimal(body)?;
+    // Leading zeros carry no value, so they must not count towards the digit limit.
+    let integer = integer.trim_start_matches('0');
     if integer.len() + fraction.len() > MAX_DIGITS {
         return Err(PasteError::TooLong);
     }
-
-    let integer = integer.trim_start_matches('0');
     let integer = if integer.is_empty() { "0" } else { integer };
     let is_zero = integer == "0" && fraction.chars().all(|c| c == '0');
     let mut out = String::with_capacity(body.len() + 2);
@@ -187,5 +187,11 @@ mod tests {
             parse_pasted("123456789012345").as_deref(),
             Ok("123456789012345")
         );
+    }
+
+    #[test]
+    fn leading_zeros_do_not_count_towards_the_limit() {
+        assert_eq!(parse_pasted("0000000000000001").as_deref(), Ok("1"));
+        assert_eq!(parse_pasted("00000000000000.5").as_deref(), Ok("0.5"));
     }
 }
