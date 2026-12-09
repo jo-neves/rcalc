@@ -9,7 +9,22 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Tag pushes ignore branch filters, so verify the tagged commit is on master.
+  on-master:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require the tagged commit to be on master
+        run: |
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/master; then
+            echo "Tag ${GITHUB_REF_NAME} is not on master; refusing to publish." >&2
+            exit 1
+          fi
+
   ci:
+    needs: on-master
     uses: ./.github/workflows/ci.yml
 
   publish:
