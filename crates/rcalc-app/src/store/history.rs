@@ -91,10 +91,10 @@ impl Store {
         })
     }
 
-    /// Returns up to `limit` entries, newest first.
+    /// Returns up to `limit` entries, newest first. Unreadable entries are skipped and logged.
     ///
     /// # Errors
-    /// Returns [`StoreError`] if reading fails or an entry is corrupt.
+    /// Returns [`StoreError`] if reading fails.
     pub fn recent(&self, limit: usize) -> Result<Vec<Entry>, StoreError> {
         let read = self.db.begin_read()?;
         let table = match read.open_table(HISTORY) {
@@ -102,15 +102,19 @@ impl Store {
             Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
             Err(error) => return Err(error.into()),
         };
-        table
-            .iter()?
-            .rev()
-            .take(limit)
-            .map(|item| {
-                let (key, value) = item?;
-                decode(key.value(), value.value())
-            })
-            .collect()
+        let mut entries = Vec::with_capacity(limit.min(usize::try_from(MAX_ENTRIES).unwrap_or(0)));
+        for item in table.iter()?.rev() {
+            if entries.len() >= limit {
+                break;
+            }
+            let (key, value) = item?;
+            // One bad row must not hide the rest of the history.
+            match decode(key.value(), value.value()) {
+                Ok(entry) => entries.push(entry),
+                Err(error) => tracing::warn!("skipping history entry {}: {error}", key.value()),
+            }
+        }
+        Ok(entries)
     }
 
     /// Deletes all history and returns how many entries were removed.
@@ -208,6 +212,22 @@ mod tests {
         store.clear_history().unwrap();
         let after = store.append(2, "2 + 2", "4").unwrap();
         assert!(after.id > before.id);
+    }
+
+    #[test]
+    fn corrupt_entries_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        store.append(1, "1 + 1", "2").unwrap();
+        let write = store.db.begin_write().unwrap();
+        {
+            let mut table = write.open_table(super::HISTORY).unwrap();
+            table.insert(99, [1_u8, 2, 3].as_slice()).unwrap();
+        }
+        write.commit().unwrap();
+        let rows = store.recent(10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].result, "2");
     }
 
     #[test]
