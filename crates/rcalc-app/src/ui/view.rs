@@ -103,6 +103,13 @@ pub struct CalculatorView {
     _appearance_subscription: Subscription,
 }
 
+/// Logs that a background task finished after its view was gone, instead of dropping it.
+fn log_window_closed<T, E: std::fmt::Display>(result: Result<T, E>) {
+    if let Err(error) = result {
+        tracing::debug!("view closed before a background task finished: {error}");
+    }
+}
+
 fn appearance_of(window: &Window) -> Appearance {
     match window.appearance() {
         WindowAppearance::Dark | WindowAppearance::VibrantDark => Appearance::Dark,
@@ -145,7 +152,7 @@ impl CalculatorView {
                     async move { store.recent(usize::try_from(MAX_ENTRIES).unwrap_or(usize::MAX)) },
                 )
                 .await;
-            this.update(cx, |this, cx| {
+            log_window_closed(this.update(cx, |this, cx| {
                 match loaded {
                     Ok(entries) => {
                         // Calculations saved while loading are already in `history`; merging
@@ -160,8 +167,7 @@ impl CalculatorView {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
+            }));
         })
         .detach();
     }
@@ -192,7 +198,7 @@ impl CalculatorView {
                 .background_executor()
                 .spawn(async move { store.append(timestamp, &expression, &result) })
                 .await;
-            this.update(cx, |this, cx| {
+            log_window_closed(this.update(cx, |this, cx| {
                 match saved {
                     Ok(entry) => this.insert_row(entry.into()),
                     Err(error) => {
@@ -202,8 +208,7 @@ impl CalculatorView {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
+            }));
         })
         .detach();
     }
@@ -275,11 +280,10 @@ impl CalculatorView {
                 .await;
             if let Err(error) = saved {
                 tracing::error!("could not save theme: {error}");
-                this.update(cx, |this, cx| {
+                log_window_closed(this.update(cx, |this, cx| {
                     this.status = Some("We couldn't save your theme choice.".into());
                     cx.notify();
-                })
-                .ok();
+                }));
             }
         })
         .detach();
@@ -305,7 +309,7 @@ impl CalculatorView {
         );
         cx.spawn(async move |this, cx| {
             if answer.await == Ok(0) {
-                this.update(cx, Self::clear_history).ok();
+                log_window_closed(this.update(cx, Self::clear_history));
             }
         })
         .detach();
@@ -320,7 +324,7 @@ impl CalculatorView {
                 .background_executor()
                 .spawn(async move { store.clear_history() })
                 .await;
-            this.update(cx, |this, cx| {
+            log_window_closed(this.update(cx, |this, cx| {
                 match cleared {
                     Ok(_) => {
                         this.history.clear();
@@ -333,8 +337,7 @@ impl CalculatorView {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
+            }));
         })
         .detach();
     }
@@ -358,14 +361,17 @@ impl CalculatorView {
         cx.spawn(async move |this, cx| {
             let destination = match chosen.await {
                 Ok(Ok(Some(path))) => path,
-                Ok(Ok(None)) | Err(_) => return,
+                Ok(Ok(None)) => return,
+                Err(error) => {
+                    tracing::warn!("the save dialog closed without an answer: {error}");
+                    return;
+                }
                 Ok(Err(error)) => {
                     tracing::error!("could not open the save dialog: {error}");
-                    this.update(cx, |this, cx| {
+                    log_window_closed(this.update(cx, |this, cx| {
                         this.status = Some("We couldn't open the save dialog. Try again.".into());
                         cx.notify();
-                    })
-                    .ok();
+                    }));
                     return;
                 }
             };
@@ -373,7 +379,7 @@ impl CalculatorView {
                 .background_executor()
                 .spawn(async move { logging::export(&dir, &destination) })
                 .await;
-            this.update(cx, |this, cx| {
+            log_window_closed(this.update(cx, |this, cx| {
                 this.status = Some(match exported {
                     Ok(()) => "Logs exported.".into(),
                     Err(logging::LogError::NoLogs) => "There are no logs to export yet.".into(),
@@ -383,8 +389,7 @@ impl CalculatorView {
                     }
                 });
                 cx.notify();
-            })
-            .ok();
+            }));
         })
         .detach();
     }
