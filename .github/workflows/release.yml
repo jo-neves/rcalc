@@ -1,39 +1,33 @@
 name: Release
 
-# Publishes to crates.io when a version tag is pushed, e.g. `git tag v0.1.0 && git push origin v0.1.0`.
+# Publishes to crates.io when a PR is merged into master. A merge that does not bump
+# the version in Cargo.toml releases nothing.
+# pull_request_target, because a plain pull_request run gets no secrets for PRs from forks.
+# It only ever checks out the merged commit, never unmerged PR code.
 on:
-  push:
-    tags: ["v*"]
+  pull_request_target:
+    types: [closed]
+    branches: [master]
+
+# Two quick merges must not publish at the same time.
+concurrency:
+  group: release
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Tag pushes ignore branch filters, so verify the tagged commit is on master.
-  on-master:
+  publish:
+    if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag and GitHub release
+    env:
+      MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-      - name: Require the tagged commit to be on master
-        run: |
-          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/master; then
-            echo "Tag ${GITHUB_REF_NAME} is not on master; refusing to publish." >&2
-            exit 1
-          fi
-
-  ci:
-    needs: on-master
-    uses: ./.github/workflows/ci.yml
-
-  publish:
-    needs: ci
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write # create the GitHub release
-    steps:
-      - uses: actions/checkout@v4
+          ref: ${{ env.MERGE_SHA }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux build dependencies
@@ -41,19 +35,36 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libxcb1-dev libvulkan-dev libfontconfig-dev libasound2-dev libssl-dev
-      - name: Check the tag matches the crate version
+      - name: Check whether this version is already released
+        id: version
         run: |
-          crate_version=$(cargo metadata --no-deps --format-version 1 \
+          version=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "rcalc-gui") | .version')
-          if [ "v${crate_version}" != "${GITHUB_REF_NAME}" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match rcalc-gui version ${crate_version}." >&2
-            exit 1
-          fi
+          echo "tag=v${version}" >> "${GITHUB_OUTPUT}"
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --retry 5 --user-agent rcalc-release \
+            "https://crates.io/api/v1/crates/rcalc-gui/${version}")
+          case "${status}" in
+            200) echo "published=true" >> "${GITHUB_OUTPUT}" ;;
+            404) echo "published=false" >> "${GITHUB_OUTPUT}" ;;
+            *)
+              echo "crates.io returned HTTP ${status}; cannot tell if ${version} is published." >&2
+              exit 1
+              ;;
+          esac
       - name: Publish to crates.io
+        if: steps.version.outputs.published == 'false'
         run: cargo publish -p rcalc-gui
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      # Checked separately so a re-run can finish a release that failed after publishing.
       - name: Create GitHub release
-        run: gh release create "${GITHUB_REF_NAME}" --generate-notes
+        run: |
+          if gh release view "${TAG}" > /dev/null 2>&1; then
+            echo "Release ${TAG} already exists."
+            exit 0
+          fi
+          gh release create "${TAG}" --target "${MERGE_SHA}" --generate-notes
         env:
+          TAG: ${{ steps.version.outputs.tag }}
           GH_TOKEN: ${{ github.token }}

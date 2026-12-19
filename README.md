@@ -18,6 +18,10 @@ On Linux, GPUI needs the development packages for xkbcommon, Wayland, XCB, Vulka
 
 A single crate, published as `rcalc-gui`, that installs the `rcalc` binary. Code is in `src/`, benchmarks in `benches/`; `src/calc` holds the UI-free calculator engine.
 
+## CI and releases
+
+CI runs when a pull request is opened, reopened or updated. Merging a pull request into `master` publishes to crates.io and creates the GitHub release, if `version` in `Cargo.toml` is new (commit the updated `Cargo.lock` with it).
+
 ## License
 
 GNU Affero General Public License Version 3
