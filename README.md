@@ -16,7 +16,7 @@ On Linux, GPUI needs the development packages for xkbcommon, Wayland, XCB, Vulka
 
 ## Layout
 
-One crate, `rcalc-gui`, installs the `rcalc` binary. `calc` holds the UI-free calculator engine.
+A single crate, published as `rcalc-gui`, that installs the `rcalc` binary. Code is in `src/`, benchmarks in `benches/`; `src/calc` holds the UI-free calculator engine.
 
 ## License
 
