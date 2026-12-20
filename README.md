@@ -62,7 +62,7 @@ A single crate, published as `rcalc-gui`, that installs the `rcalc` binary. Code
 
 CI runs when a pull request is opened, reopened or updated. It also builds the packages and installs them on clean runners.
 
-A push to `master` releases to crates.io, PyPI, npm and GitHub if `version` in `Cargo.toml` has no GitHub release yet (commit the updated `Cargo.lock` with it). If a release fails partway, re-run it before merging anything else.
+A push to `master` releases to crates.io, PyPI, npm and GitHub if `version` in `Cargo.toml` has no GitHub release yet (commit the updated `Cargo.lock` with it). Nothing is published unless the CI checks pass on that commit. If a release fails partway, re-run it before merging anything else.
 
 ### One-time setup
 

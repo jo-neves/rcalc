@@ -45,13 +45,18 @@ jobs:
               ;;
           esac
 
+  ci:
+    needs: plan
+    if: needs.plan.outputs.released == 'false'
+    uses: ./.github/workflows/ci.yml
+
   build:
     needs: plan
     if: needs.plan.outputs.released == 'false'
     uses: ./.github/workflows/build.yml
 
   crates:
-    needs: [plan, build]
+    needs: [plan, ci, build]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.plan.outputs.version }}

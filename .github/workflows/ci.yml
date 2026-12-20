@@ -3,6 +3,8 @@ name: CI
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # The release runs the checks again: the merged commit may differ from what the PR tested.
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: always
@@ -30,4 +32,6 @@ jobs:
       - run: python -m unittest discover -s packaging
 
   packages:
+    # The release builds the packages itself; there, `event_name` is the caller's `push`.
+    if: github.event_name == 'pull_request'
     uses: ./.github/workflows/build.yml
