@@ -9,7 +9,7 @@ repository = "https://github.com/jo-neves/rcalc"
 readme = "README.md"
 keywords = ["calculator", "gui", "gpui"]
 categories = ["mathematics", "gui"]
-include = ["/src/**", "/assets/**", "/benches/**", "/README.md", "/LICENSE", "/Cargo.lock", "/clippy.toml"]
+include = ["/src/**", "/assets/**", "/build.rs", "/benches/**", "/README.md", "/LICENSE", "/Cargo.lock", "/clippy.toml"]
 
 [[bin]]
 name = "rcalc"
@@ -27,6 +27,17 @@ gpui = "=0.2.2"
 # here (unlike a [patch], which crates.io ignores) also protects `cargo install`. Remove once
 # gpui depends on xattr >= 1.
 libc = "=0.2.189"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_UI_Shell",
+] }
+
+[build-dependencies]
+winresource = "0.1"
 
 [dev-dependencies]
 gpui = { version = "=0.2.2", features = ["test-support"] }
