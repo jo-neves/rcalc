@@ -15,8 +15,15 @@ pub fn removal_message(result: &io::Result<bool>) -> String {
     match result {
         Ok(true) => "Shortcut removed. Opening rcalc adds it again.".to_owned(),
         Ok(false) => "There's no shortcut to remove.".to_owned(),
+        // Only a missing user folder gets here as `NotFound`: a missing shortcut is `Ok(false)`.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            "We couldn't find your user folder. Check your account's home folder and try again."
+                .to_owned()
+        }
+        // The kind reads as plain words; the error itself adds an OS error code.
         Err(error) => format!(
-            "We couldn't remove the shortcut: {error}. Check the folder's permissions and try again."
+            "We couldn't remove the shortcut: {}. Check the folder's permissions and try again.",
+            error.kind()
         ),
     }
 }
@@ -60,8 +67,13 @@ mod tests {
             removal_message(&Ok(false)),
             "There's no shortcut to remove."
         );
-        let failed = removal_message(&Err(io::Error::other("denied")));
-        assert!(failed.starts_with("We couldn't remove the shortcut:"));
-        assert!(failed.ends_with("Check the folder's permissions and try again."));
+        assert_eq!(
+            removal_message(&Err(io::ErrorKind::PermissionDenied.into())),
+            "We couldn't remove the shortcut: permission denied. Check the folder's permissions and try again."
+        );
+        assert_eq!(
+            removal_message(&Err(io::ErrorKind::NotFound.into())),
+            "We couldn't find your user folder. Check your account's home folder and try again."
+        );
     }
 }

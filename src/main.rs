@@ -38,7 +38,7 @@ fn remove_shortcut() -> ExitCode {
     #[cfg(windows)]
     cli::attach_parent_console();
     let result = paths::user_data_dir()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "your user folder wasn't found"))
+        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
         .and_then(|dir| shortcut::remove(&dir));
     let message = cli::removal_message(&result);
     if result.is_err() {
