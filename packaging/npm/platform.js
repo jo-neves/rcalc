@@ -12,6 +12,11 @@ export function platformPackage(platform, arch) {
   return PACKAGES.get(`${platform} ${arch}`) ?? null;
 }
 
+/** True on Linux without glibc (such as Alpine), given Node's diagnostic report header. */
+export function lacksGlibc(platform, header) {
+  return platform === 'linux' && !header.glibcVersionRuntime;
+}
+
 /** The exit code for a finished child. A signal maps to 128 + its number, as in shells. */
 export function exitCode({ status, signal }) {
   if (signal !== null) {

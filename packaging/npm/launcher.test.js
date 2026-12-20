@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { UNSUPPORTED_MESSAGE, exitCode, platformPackage } from './platform.js';
+import { UNSUPPORTED_MESSAGE, exitCode, lacksGlibc, platformPackage } from './platform.js';
+
+test('detects Linux without glibc', () => {
+  assert.equal(lacksGlibc('linux', {}), true);
+  assert.equal(lacksGlibc('linux', { glibcVersionRuntime: '2.35' }), false);
+  assert.equal(lacksGlibc('win32', {}), false);
+});
 
 test('picks the package for supported systems only', () => {
   assert.equal(platformPackage('linux', 'x64'), 'rcalc-gui-linux-x64');
