@@ -28,6 +28,7 @@ def unlisted_libraries(wheel, notices):
 
 
 def main():
+    """Checks the wheel named on the command line, and exits with an error if it fails."""
     missing = unlisted_libraries(sys.argv[1], NOTICES.read_text(encoding="utf-8"))
     if missing:
         sys.exit(f"Add the license of these libraries to {NOTICES.name}: {', '.join(missing)}")
