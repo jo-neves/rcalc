@@ -1,0 +1,186 @@
+//! A freedesktop.org desktop entry and icon in the user's data directory.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+const ICON: &str = include_str!("../../assets/rcalc.svg");
+
+fn entry_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("applications/rcalc.desktop")
+}
+
+fn icon_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("icons/hicolor/scalable/apps/rcalc.svg")
+}
+
+/// Escapes a value of type `string`, as the Desktop Entry Specification defines it.
+fn escape_value(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
+        .replace('\r', "\\r")
+}
+
+/// Quotes a program path for `Exec`: argument quoting first, then the value escaping.
+fn quote_exec(path: &str) -> String {
+    let mut quoted = String::from("\"");
+    for c in path.chars() {
+        match c {
+            '"' | '`' | '$' | '\\' => quoted.push('\\'),
+            // A lone `%` would start a field code.
+            '%' => quoted.push('%'),
+            _ => {}
+        }
+        quoted.push(c);
+    }
+    quoted.push('"');
+    escape_value(&quoted)
+}
+
+/// The entry for `exe`. `TryExec` makes launchers hide it once the binary is uninstalled.
+fn desktop_entry(exe: &Path) -> io::Result<String> {
+    let path = exe
+        .to_str()
+        .filter(|path| !path.contains('='))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("a desktop entry can't point to {}", exe.display()),
+            )
+        })?;
+    Ok(format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=rcalc\n\
+         Comment=Calculator with history and themes\n\
+         Exec={}\n\
+         TryExec={}\n\
+         Icon=rcalc\n\
+         Terminal=false\n\
+         Categories=Utility;Calculator;\n\
+         StartupWMClass=rcalc\n",
+        quote_exec(path),
+        escape_value(path),
+    ))
+}
+
+/// Writes `contents` to `path`, unless it already holds exactly that.
+fn write_if_changed(path: &Path, contents: &str) -> io::Result<()> {
+    if fs::read_to_string(path).is_ok_and(|current| current == contents) {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, contents)
+}
+
+/// Creates the entry and icon under `data_dir`, or updates them if `exe` moved.
+///
+/// # Errors
+/// Returns the I/O error if a file cannot be written, or `InvalidInput` for a path a desktop
+/// entry cannot hold.
+pub fn install(data_dir: &Path, exe: &Path) -> io::Result<()> {
+    let entry = desktop_entry(exe)?;
+    write_if_changed(&icon_path(data_dir), ICON)?;
+    write_if_changed(&entry_path(data_dir), &entry)
+}
+
+/// Deletes the entry and icon. Returns `false` if there was nothing to delete.
+///
+/// # Errors
+/// Returns the I/O error if an existing file cannot be deleted.
+pub fn remove(data_dir: &Path) -> io::Result<bool> {
+    let mut removed = false;
+    for path in [entry_path(data_dir), icon_path(data_dir)] {
+        match fs::remove_file(path) {
+            Ok(()) => removed = true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::{install, remove};
+
+    const ENTRY: &str = "applications/rcalc.desktop";
+    const ICON: &str = "icons/hicolor/scalable/apps/rcalc.svg";
+
+    fn entry(data_dir: &Path) -> String {
+        fs::read_to_string(data_dir.join(ENTRY)).unwrap()
+    }
+
+    #[test]
+    fn install_writes_entry_and_icon() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), Path::new("/opt/rcalc")).unwrap();
+
+        let entry = entry(dir.path());
+        for line in [
+            "Type=Application",
+            "Name=rcalc",
+            "Icon=rcalc",
+            "Terminal=false",
+            "Categories=Utility;Calculator;",
+            "StartupWMClass=rcalc",
+            "Exec=\"/opt/rcalc\"",
+            "TryExec=/opt/rcalc",
+        ] {
+            assert!(entry.lines().any(|l| l == line), "missing {line}");
+        }
+        assert!(dir.path().join(ICON).is_file());
+    }
+
+    #[test]
+    fn exec_escapes_reserved_characters() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), Path::new(r#"/a b/100%/$x/"q"/rcalc"#)).unwrap();
+
+        let entry = entry(dir.path());
+        let expected = r#"Exec="/a b/100%%/\\$x/\\"q\\"/rcalc""#;
+        assert!(entry.lines().any(|l| l == expected), "{entry}");
+        if let Ok(output) = Command::new("desktop-file-validate")
+            .arg(dir.path().join(ENTRY))
+            .output()
+        {
+            assert!(output.status.success(), "{output:?}");
+        }
+    }
+
+    #[test]
+    fn install_updates_a_changed_path() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), Path::new("/old/rcalc")).unwrap();
+        install(dir.path(), Path::new("/new/rcalc")).unwrap();
+
+        let entry = entry(dir.path());
+        assert!(entry.contains("/new/rcalc"));
+        assert!(!entry.contains("/old/"));
+    }
+
+    #[test]
+    fn remove_deletes_both_files_and_reports_it() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), Path::new("/opt/rcalc")).unwrap();
+
+        assert!(remove(dir.path()).unwrap());
+        assert!(!dir.path().join(ENTRY).exists());
+        assert!(!dir.path().join(ICON).exists());
+        assert!(!remove(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn install_fails_when_data_dir_is_a_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert!(install(file.path(), Path::new("/opt/rcalc")).is_err());
+    }
+}

@@ -9,7 +9,7 @@ repository = "https://github.com/jo-neves/rcalc"
 readme = "README.md"
 keywords = ["calculator", "gui", "gpui"]
 categories = ["mathematics", "gui"]
-include = ["/src/**", "/benches/**", "/README.md", "/LICENSE", "/Cargo.lock", "/clippy.toml"]
+include = ["/src/**", "/assets/**", "/benches/**", "/README.md", "/LICENSE", "/Cargo.lock", "/clippy.toml"]
 
 [[bin]]
 name = "rcalc"

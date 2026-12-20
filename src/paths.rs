@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use directories::{ProjectDirs, UserDirs};
+use directories::{BaseDirs, ProjectDirs, UserDirs};
 
 fn project_dirs() -> Option<ProjectDirs> {
     ProjectDirs::from("", "", "rcalc")
@@ -23,6 +23,12 @@ pub fn log_dir() -> Option<PathBuf> {
     Some(base.join("logs"))
 }
 
+/// The user's data directory, shared by all apps: where menu entries are registered.
+#[must_use]
+pub fn user_data_dir() -> Option<PathBuf> {
+    Some(BaseDirs::new()?.data_dir().to_path_buf())
+}
+
 /// Where the export dialog opens: the user's documents folder, else their home. Never the
 /// log folder, where log rotation could delete the exported file.
 #[must_use]
@@ -37,7 +43,7 @@ pub fn export_dir() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{database_path, export_dir, log_dir};
+    use super::{database_path, export_dir, log_dir, user_data_dir};
 
     #[test]
     fn database_path_is_inside_an_rcalc_directory() {
@@ -64,5 +70,11 @@ mod tests {
         if let Some(dir) = export_dir() {
             assert_ne!(Some(dir), log_dir());
         }
+    }
+
+    #[test]
+    fn user_data_dir_contains_the_app_data() {
+        let database = database_path().unwrap();
+        assert!(database.starts_with(user_data_dir().unwrap()));
     }
 }
