@@ -116,6 +116,11 @@ mod tests {
         exe
     }
 
+    /// Resolves short (8.3) names, which the runner's temp folder may use.
+    fn canonical(path: &Path) -> PathBuf {
+        fs::canonicalize(path).unwrap()
+    }
+
     fn installed_target(data_dir: &Path) -> PathBuf {
         let _com = Com::init().unwrap();
         target(&link_path(data_dir)).unwrap()
@@ -136,7 +141,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let exe = exe(dir.path(), "José Ω x");
         install(dir.path(), &exe).unwrap();
-        assert_eq!(installed_target(dir.path()), exe);
+        assert_eq!(canonical(&installed_target(dir.path())), canonical(&exe));
     }
 
     #[test]
@@ -145,7 +150,7 @@ mod tests {
         install(dir.path(), &exe(dir.path(), "old")).unwrap();
         let new = exe(dir.path(), "new");
         install(dir.path(), &new).unwrap();
-        assert_eq!(installed_target(dir.path()), new);
+        assert_eq!(canonical(&installed_target(dir.path())), canonical(&new));
     }
 
     #[test]

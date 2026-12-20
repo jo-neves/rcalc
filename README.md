@@ -44,6 +44,8 @@ rcalc --remove-shortcut
 npm uninstall -g rcalc-gui   # or: pip uninstall rcalc-gui
 ```
 
+On Windows, PowerShell and cmd return before `rcalc --remove-shortcut` prints its message, so run it in Git Bash or wait for the message before uninstalling.
+
 ### Build from source
 
 ```sh

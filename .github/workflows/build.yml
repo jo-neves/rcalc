@@ -117,5 +117,5 @@ jobs:
           venv/Scripts/python -m pip install dist/*.whl
           venv/Scripts/rcalc --remove-shortcut
           npm install -g --prefix "${PWD}/npm" --ignore-scripts --offline \
-            dist/rcalc-gui-win32-x64-*.tgz dist/rcalc-gui-[0-9]*.tgz
+            ./dist/rcalc-gui-win32-x64-*.tgz ./dist/rcalc-gui-[0-9]*.tgz
           npm/rcalc --remove-shortcut

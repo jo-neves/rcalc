@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 
-import { exitCode, platformPackage } from './platform.js';
+import { UNSUPPORTED_MESSAGE, exitCode, platformPackage } from './platform.js';
 
 const MISSING = "rcalc's program files are missing. Reinstall with: npm install -g rcalc-gui --include=optional";
 
@@ -11,7 +11,7 @@ const MISSING = "rcalc's program files are missing. Reinstall with: npm install 
 function run() {
   const name = platformPackage(process.platform, process.arch);
   if (name === null) {
-    console.error('rcalc supports Linux x64 and Windows x64.');
+    console.error(UNSUPPORTED_MESSAGE);
     return 1;
   }
 

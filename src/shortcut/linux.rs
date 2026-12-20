@@ -50,6 +50,13 @@ fn desktop_entry(exe: &Path) -> io::Result<String> {
                 format!("a desktop entry can't point to {}", exe.display()),
             )
         })?;
+    // GLib checks that the `Exec` program exists before it unescapes `%%`, so a bare path with
+    // `%` is rejected. `env` exists, and it receives the unescaped path.
+    let exec = if path.contains('%') {
+        format!("env {}", quote_exec(path))
+    } else {
+        quote_exec(path)
+    };
     Ok(format!(
         "[Desktop Entry]\n\
          Type=Application\n\
@@ -61,7 +68,7 @@ fn desktop_entry(exe: &Path) -> io::Result<String> {
          Terminal=false\n\
          Categories=Utility;Calculator;\n\
          StartupWMClass=rcalc\n",
-        quote_exec(path),
+        exec,
         escape_value(path),
     ))
 }
@@ -85,6 +92,18 @@ fn write_if_changed(path: &Path, contents: &str) -> io::Result<()> {
 pub fn install(data_dir: &Path, exe: &Path) -> io::Result<()> {
     let entry = desktop_entry(exe)?;
     write_if_changed(&icon_path(data_dir), ICON)?;
+    // Only the program path is managed. If it is already current, keep the whole file, so
+    // edits the user made (such as `NoDisplay=true`) survive the next start.
+    let path_lines = entry
+        .lines()
+        .filter(|line| line.starts_with("Exec=") || line.starts_with("TryExec="));
+    let current = fs::read_to_string(entry_path(data_dir)).unwrap_or_default();
+    let is_current = path_lines
+        .clone()
+        .all(|line| current.lines().any(|l| l == line));
+    if is_current {
+        return Ok(());
+    }
     write_if_changed(&entry_path(data_dir), &entry)
 }
 
@@ -146,7 +165,7 @@ mod tests {
         install(dir.path(), Path::new(r#"/a b/100%/$x/"q"/rcalc"#)).unwrap();
 
         let entry = entry(dir.path());
-        let expected = r#"Exec="/a b/100%%/\\$x/\\"q\\"/rcalc""#;
+        let expected = r#"Exec=env "/a b/100%%/\\$x/\\"q\\"/rcalc""#;
         assert!(entry.lines().any(|l| l == expected), "{entry}");
         if let Ok(output) = Command::new("desktop-file-validate")
             .arg(dir.path().join(ENTRY))
@@ -154,6 +173,30 @@ mod tests {
         {
             assert!(output.status.success(), "{output:?}");
         }
+    }
+
+    #[test]
+    fn exec_wraps_a_path_with_percent_in_env() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), Path::new("/a%b/rcalc")).unwrap();
+
+        let entry = entry(dir.path());
+        assert!(
+            entry.lines().any(|l| l == r#"Exec=env "/a%%b/rcalc""#),
+            "{entry}"
+        );
+    }
+
+    #[test]
+    fn install_keeps_user_edits_when_the_path_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), Path::new("/opt/rcalc")).unwrap();
+        let edited = format!("{}NoDisplay=true\n", entry(dir.path()));
+        fs::write(dir.path().join(ENTRY), &edited).unwrap();
+
+        install(dir.path(), Path::new("/opt/rcalc")).unwrap();
+
+        assert_eq!(entry(dir.path()), edited);
     }
 
     #[test]

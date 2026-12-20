@@ -1,5 +1,7 @@
 import { constants } from 'node:os';
 
+export const UNSUPPORTED_MESSAGE = 'rcalc supports Linux x64 (glibc) and Windows x64.';
+
 const PACKAGES = new Map([
   ['linux x64', 'rcalc-gui-linux-x64'],
   ['win32 x64', 'rcalc-gui-win32-x64'],
