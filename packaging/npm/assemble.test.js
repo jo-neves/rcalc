@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const PLATFORMS = ['rcalc-gui-linux-x64', 'rcalc-gui-win32-x64'];
 const script = fileURLToPath(new URL('assemble.js', import.meta.url));
 const cargo = readFileSync(new URL('../../Cargo.toml', import.meta.url), 'utf8');
-const version = cargo.match(/^version = "(.+)"$/m)[1];
+const version = cargo.match(/^version = "(.+?)"/m)[1];
 
 let dir;
 const manifest = (name) => JSON.parse(readFileSync(join(dir, 'out', name, 'package.json'), 'utf8'));

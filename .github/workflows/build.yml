@@ -1,0 +1,121 @@
+name: Build packages
+
+# Builds the wheels, npm tarballs and binaries, then installs them on clean runners.
+# Called by CI and by the release, so both ship exactly what was tested.
+on:
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    # The oldest supported glibc (2.35). The ubuntu-22.04 runner is being retired.
+    container: ubuntu:22.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y build-essential ca-certificates cmake curl git patchelf pkg-config python3-venv
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies
+        run: packaging/linux-build-deps.sh
+      - uses: dtolnay/rust-toolchain@stable
+      # Never `maturin sdist`: pip must not be able to compile rcalc.
+      - name: Build the wheel
+        run: |
+          python3 -m venv /tmp/maturin
+          /tmp/maturin/bin/pip install 'maturin>=1.16,<2'
+          /tmp/maturin/bin/maturin build --locked --compatibility manylinux_2_35 \
+            --auditwheel repair --out dist
+          python3 packaging/check_bundled_licenses.py dist/*.whl
+          cp target/release-gui/rcalc rcalc-linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-linux
+          path: dist/*.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-linux
+          path: rcalc-linux-x64
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the wheel
+        shell: bash
+        run: |
+          python -m pip install 'maturin>=1.16,<2'
+          maturin build --locked --out dist
+          cp target/release-gui/rcalc.exe rcalc-windows-x64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-windows
+          path: dist/*.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-windows
+          path: rcalc-windows-x64.exe
+
+  npm:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binary-*
+          path: binaries
+          merge-multiple: true
+      - name: Assemble and pack
+        run: |
+          node packaging/npm/assemble.js --linux binaries/rcalc-linux-x64 \
+            --windows binaries/rcalc-windows-x64.exe --out staging
+          mkdir tarballs
+          for package in staging/*; do npm pack "./${package}" --pack-destination tarballs; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-packages
+          path: tarballs/*.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries
+          path: binaries/*
+
+  smoke-linux:
+    needs: [linux, npm]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{wheel-linux,npm-packages}"
+          path: dist
+          merge-multiple: true
+      - name: Install and start the packages
+        run: sudo env "PATH=${PATH}" packaging/smoke-linux.sh dist
+
+  smoke-windows:
+    needs: [windows, npm]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{wheel-windows,npm-packages}"
+          path: dist
+          merge-multiple: true
+      - name: Install and run the packages
+        shell: bash
+        run: |
+          python -m venv venv
+          venv/Scripts/python -m pip install dist/*.whl
+          venv/Scripts/rcalc --remove-shortcut
+          npm install -g --prefix "${PWD}/npm" --ignore-scripts --offline \
+            dist/rcalc-gui-win32-x64-*.tgz dist/rcalc-gui-[0-9]*.tgz
+          npm/rcalc --remove-shortcut

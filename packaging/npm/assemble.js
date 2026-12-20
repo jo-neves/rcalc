@@ -15,7 +15,7 @@ if (!values.linux || !values.windows || !values.out) {
 }
 
 const cargo = await readFile(join(root, 'Cargo.toml'), 'utf8');
-const version = cargo.match(/^version = "(.+)"$/m)?.[1];
+const version = cargo.match(/^version = "(.+?)"/m)?.[1];
 if (!version) {
   throw new Error('no version found in Cargo.toml');
 }

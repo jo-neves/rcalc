@@ -22,10 +22,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libxcb1-dev libvulkan-dev libfontconfig-dev libasound2-dev libssl-dev
+        run: sudo packaging/linux-build-deps.sh
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D clippy::pedantic
       - run: cargo test --workspace
+      - run: node --test packaging/npm/launcher.test.js packaging/npm/assemble.test.js
+      - run: python -m unittest discover -s packaging
+
+  packages:
+    uses: ./.github/workflows/build.yml

@@ -1,0 +1,18 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "rcalc-gui"
+description = "Desktop calculator with history and themes. Installs the rcalc command."
+readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "packaging/THIRD_PARTY_LICENSES"]
+dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/jo-neves/rcalc"
+
+[tool.maturin]
+bindings = "bin"
+profile = "release-gui"
