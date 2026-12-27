@@ -52,7 +52,7 @@ On Windows, PowerShell and cmd return before `rcalc --remove-shortcut` prints it
 cargo install rcalc-gui
 ```
 
-On Linux, this needs the development packages listed in `packaging/linux-build-deps.sh`.
+This needs Rust 1.90 or later. On Linux, it also needs the development packages listed in `packaging/linux-build-deps.sh`.
 
 ## Layout
 
