@@ -76,8 +76,9 @@ fn main() -> ExitCode {
     let _log_guard = log_dir.as_deref().and_then(|dir| {
         if let Err(error) = fs::create_dir_all(dir) {
             eprintln!(
-                "rcalc: could not create the logs folder {}: {error}",
-                dir.display()
+                "We couldn't create the logs folder {}: {}. Check the folder's permissions. rcalc runs without logs until then.",
+                dir.display(),
+                error.kind()
             );
             return None;
         }
