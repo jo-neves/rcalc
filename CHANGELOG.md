@@ -16,6 +16,7 @@ All notable changes to rcalc are documented here. The format follows [Keep a Cha
 
 - Releases run on pushes to `master` and publish to crates.io, PyPI, npm and GitHub. A release happens only when `version` in `Cargo.toml` has no GitHub release yet.
 - CI builds the packages and installs them on clean Linux and Windows runners.
+- The package metadata lists the license as AGPL-3.0-only, matching the `LICENSE` file. 0.1.0 listed MIT.
 - Windows release builds no longer open a console window when started from the Start menu.
 
 ## [0.1.0]
