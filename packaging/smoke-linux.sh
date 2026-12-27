@@ -12,7 +12,8 @@ export HOME="$work/home"
 mkdir -p "$HOME"
 cd "$work"
 
-# Starts $1 in a virtual display. It must still be running after 15 s, with its window open.
+# Starts $1 in a virtual display. It must still be running after 15 s, with its window open and
+# its menu entry added.
 opens_window() {
     rm -rf "$HOME/.local"
     status=0
@@ -21,7 +22,16 @@ opens_window() {
         echo "rcalc did not stay open (exit $status)" >&2
         exit 1
     fi
+    entry="$HOME/.local/share/applications/rcalc.desktop"
+    if [ ! -f "$entry" ]; then
+        echo "rcalc did not add its menu entry" >&2
+        exit 1
+    fi
     "$1" --remove-shortcut
+    if [ -e "$entry" ]; then
+        echo "rcalc did not remove its menu entry" >&2
+        exit 1
+    fi
 }
 
 # The wheel first: it must work with its bundled libraries.
