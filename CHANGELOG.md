@@ -20,6 +20,10 @@ All notable changes to rcalc are documented here. The format follows [Keep a Cha
 - Building from source needs Rust 1.90 or later. 0.1.0 listed 1.85, which its dependencies don't support.
 - Windows release builds no longer open a console window when started from the Start menu.
 
+### Fixed
+
+- When its window can't open, rcalc says so in the terminal and exits with an error. On Linux it kept running with no window.
+
 ## [0.1.0]
 
 - First release, published to crates.io as `rcalc-gui`.

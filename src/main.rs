@@ -3,10 +3,12 @@
 // Without this, opening rcalc from the Start menu also opens a console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::path::Path;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
@@ -110,6 +112,8 @@ fn main() -> ExitCode {
         now_ms: clock::now_ms,
     };
 
+    let window_failed = Rc::new(Cell::new(false));
+    let failed = Rc::clone(&window_failed);
     Application::new().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(720.0), px(560.0)), cx);
         let options = WindowOptions {
@@ -127,7 +131,12 @@ fn main() -> ExitCode {
         });
         if let Err(error) = opened {
             tracing::error!("could not open the window: {error}");
-            cx.quit();
+            eprintln!(
+                "We couldn't open the rcalc window. Check that you're in a desktop session and your graphics drivers are up to date."
+            );
+            failed.set(true);
+            // Starting the event loop clears an earlier quit on Linux, so quit from inside it.
+            cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
             return;
         }
         tracing::info!(
@@ -143,5 +152,8 @@ fn main() -> ExitCode {
         cx.activate(true);
     });
     tracing::info!("rcalc stopped");
+    if window_failed.get() {
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
