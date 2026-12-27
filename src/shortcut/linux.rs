@@ -75,6 +75,35 @@ fn desktop_entry(exe: &Path) -> io::Result<String> {
     ))
 }
 
+/// `current` with the program path lines of `entry`, keeping every other line. `None` if
+/// `current` has no such lines to update, for example because there is no entry yet.
+fn with_program_path(current: &str, entry: &str) -> Option<String> {
+    let exec = entry.lines().find(|line| line.starts_with("Exec="))?;
+    let try_exec = entry.lines().find(|line| line.starts_with("TryExec="))?;
+    let mut in_main_group = false;
+    let mut has_exec = false;
+    let mut has_try_exec = false;
+    let mut updated = String::with_capacity(current.len() + entry.len());
+    for line in current.lines() {
+        // Actions the user added are groups of their own, with their own `Exec`.
+        if line.starts_with('[') {
+            in_main_group = line.trim_end() == "[Desktop Entry]";
+        }
+        let line = if in_main_group && line.starts_with("Exec=") {
+            has_exec = true;
+            exec
+        } else if in_main_group && line.starts_with("TryExec=") {
+            has_try_exec = true;
+            try_exec
+        } else {
+            line
+        };
+        updated.push_str(line);
+        updated.push('\n');
+    }
+    (has_exec && has_try_exec).then_some(updated)
+}
+
 /// Writes `contents` to `path`, unless it already holds exactly that.
 fn write_if_changed(path: &Path, contents: &str) -> io::Result<()> {
     if fs::read_to_string(path).is_ok_and(|current| current == contents) {
@@ -94,19 +123,11 @@ fn write_if_changed(path: &Path, contents: &str) -> io::Result<()> {
 pub fn install(data_dir: &Path, exe: &Path) -> io::Result<()> {
     let entry = desktop_entry(exe)?;
     write_if_changed(&icon_path(data_dir), ICON)?;
-    // Only the program path is managed. If it is already current, keep the whole file, so
-    // edits the user made (such as `NoDisplay=true`) survive the next start.
-    let path_lines = entry
-        .lines()
-        .filter(|line| line.starts_with("Exec=") || line.starts_with("TryExec="));
+    // Only the program path is managed, so edits the user made (such as `NoDisplay=true`)
+    // survive both the next start and a move of the binary.
     let current = fs::read_to_string(entry_path(data_dir)).unwrap_or_default();
-    let is_current = path_lines
-        .clone()
-        .all(|line| current.lines().any(|l| l == line));
-    if is_current {
-        return Ok(());
-    }
-    write_if_changed(&entry_path(data_dir), &entry)
+    let updated = with_program_path(&current, &entry).unwrap_or(entry);
+    write_if_changed(&entry_path(data_dir), &updated)
 }
 
 /// Deletes the entry and icon. Returns `false` if there was nothing to delete.
@@ -210,6 +231,31 @@ mod tests {
         let entry = entry(dir.path());
         assert!(entry.contains("/new/rcalc"));
         assert!(!entry.contains("/old/"));
+    }
+
+    #[test]
+    fn install_keeps_user_edits_when_the_path_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), Path::new("/old/rcalc")).unwrap();
+        let edits = "NoDisplay=true\n\n[Desktop Action other]\nName=Other\nExec=other\n";
+        let edited = format!("{}{edits}", entry(dir.path()));
+        fs::write(dir.path().join(ENTRY), &edited).unwrap();
+
+        install(dir.path(), Path::new("/new/rcalc")).unwrap();
+
+        assert_eq!(entry(dir.path()), edited.replace("/old/", "/new/"));
+    }
+
+    #[test]
+    fn install_replaces_an_entry_without_a_program_path() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), Path::new("/opt/rcalc")).unwrap();
+        let complete = entry(dir.path());
+        fs::write(dir.path().join(ENTRY), "[Desktop Entry]\nName=rcalc\n").unwrap();
+
+        install(dir.path(), Path::new("/opt/rcalc")).unwrap();
+
+        assert_eq!(entry(dir.path()), complete);
     }
 
     #[test]
