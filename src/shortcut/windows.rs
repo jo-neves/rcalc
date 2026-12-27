@@ -34,10 +34,12 @@ impl Drop for Com {
     }
 }
 
+/// Where the Start menu looks for the user's shortcuts.
 fn link_path(data_dir: &Path) -> PathBuf {
     data_dir.join(r"Microsoft\Windows\Start Menu\Programs\rcalc.lnk")
 }
 
+/// An empty shell link. COM must be initialised on this thread.
 fn new_link() -> windows::core::Result<IShellLinkW> {
     // SAFETY: COM is initialised by the caller, and `ShellLink` implements `IShellLinkW`.
     unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
@@ -59,6 +61,7 @@ fn target(link: &Path) -> windows::core::Result<PathBuf> {
     Ok(OsString::from_wide(&buffer[..length]).into())
 }
 
+/// Writes a shortcut to `exe` at `link`, replacing any existing one.
 fn save(link: &Path, exe: &Path) -> windows::core::Result<()> {
     let shell_link = new_link()?;
     let exe = HSTRING::from(exe.as_os_str());

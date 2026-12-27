@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 
 const ICON: &str = include_str!("../../assets/rcalc.svg");
 
+/// Where launchers look for the user's desktop entries.
 fn entry_path(data_dir: &Path) -> PathBuf {
     data_dir.join("applications/rcalc.desktop")
 }
 
+/// Where the icon theme looks up `Icon=rcalc`.
 fn icon_path(data_dir: &Path) -> PathBuf {
     data_dir.join("icons/hicolor/scalable/apps/rcalc.svg")
 }

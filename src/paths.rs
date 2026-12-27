@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use directories::{BaseDirs, ProjectDirs, UserDirs};
 
+/// rcalc's own folders, or `None` if the user has no home folder.
 fn project_dirs() -> Option<ProjectDirs> {
     ProjectDirs::from("", "", "rcalc")
 }
