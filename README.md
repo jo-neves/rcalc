@@ -5,7 +5,7 @@ A simple desktop calculator with live results, history and themes, built with Ru
 ![App screenshot 1](./screenshots/1.png "App screenshot 1")
 ![App screenshot 2](./screenshots/2.png "App screenshot 2")
 
-## Install
+## Install ([cargo](https://crates.io/crates/rcalc-gui))
 
 ```sh
 cargo install rcalc-gui
